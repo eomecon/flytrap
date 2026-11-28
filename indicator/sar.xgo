@@ -1,0 +1,80 @@
+package indicator
+
+import (
+	"math"
+
+	"github.com/eomecon/flytrap/market"
+)
+
+// SAR 计算抛物线转向指标。
+func SAR(candles []market.Candle, step, maxAF float64) []float64 {
+	n := len(candles)
+	out := make([]float64, n)
+	if n == 0 {
+		return out
+	}
+	if step <= 0 {
+		step = 0.02
+	}
+	if maxAF <= 0 {
+		maxAF = 0.2
+	}
+	if maxAF < step {
+		maxAF = step
+	}
+	up := true
+	if n > 1 && candles[1].Close < candles[0].Close {
+		up = false
+	}
+	sar := 0.0
+	ep := 0.0
+	if up {
+		sar = candles[0].Low
+		ep = candles[0].High
+	} else {
+		sar = candles[0].High
+		ep = candles[0].Low
+	}
+	af := step
+	out[0] = sar
+	for i := 1; i < n; i++ {
+		sar = sar + af*(ep-sar)
+		if up {
+			if i >= 2 {
+				sar = math.Min(sar, math.Min(candles[i-1].Low, candles[i-2].Low))
+			} else {
+				sar = math.Min(sar, candles[i-1].Low)
+			}
+			if candles[i].Low < sar {
+				up = false
+				sar = ep
+				ep = candles[i].Low
+				af = step
+			} else {
+				if candles[i].High > ep {
+					ep = candles[i].High
+					af = math.Min(af+step, maxAF)
+				}
+			}
+		} else {
+			if i >= 2 {
+				sar = math.Max(sar, math.Max(candles[i-1].High, candles[i-2].High))
+			} else {
+				sar = math.Max(sar, candles[i-1].High)
+			}
+			if candles[i].High > sar {
+				up = true
+				sar = ep
+				ep = candles[i].High
+				af = step
+			} else {
+				if candles[i].Low < ep {
+					ep = candles[i].Low
+					af = math.Min(af+step, maxAF)
+				}
+			}
+		}
+		out[i] = sar
+	}
+	return out
+}

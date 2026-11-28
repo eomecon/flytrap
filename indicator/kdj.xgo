@@ -1,0 +1,56 @@
+package indicator
+
+import "github.com/eomecon/flytrap/market"
+
+// KDJResult 保存 KDJ 的三条序列。
+type KDJResult struct {
+	K []float64
+	D []float64
+	J []float64
+}
+
+// KDJ 计算随机指标。K/D 使用国内 SMA(X, N, 1) 平滑，J = 3K - 2D。
+func KDJ(candles []market.Candle, period, kPeriod, dPeriod int) KDJResult {
+	n := len(candles)
+	kOut := NaN(n)
+	dOut := NaN(n)
+	jOut := NaN(n)
+	if period <= 0 {
+		period = 9
+	}
+	if kPeriod <= 0 {
+		kPeriod = 3
+	}
+	if dPeriod <= 0 {
+		dPeriod = 3
+	}
+	if n < period {
+		return KDJResult{K: kOut, D: dOut, J: jOut}
+	}
+	prevK := 50.0
+	prevD := 50.0
+	for i := period - 1; i < n; i++ {
+		highest := candles[i].High
+		lowest := candles[i].Low
+		for j := i - period + 1; j <= i; j++ {
+			if candles[j].High > highest {
+				highest = candles[j].High
+			}
+			if candles[j].Low < lowest {
+				lowest = candles[j].Low
+			}
+		}
+		rsv := 50.0
+		if highest > lowest {
+			rsv = (candles[i].Close - lowest) / (highest - lowest) * 100
+		}
+		k := ((float64(kPeriod)-1)*prevK + rsv) / float64(kPeriod)
+		d := ((float64(dPeriod)-1)*prevD + k) / float64(dPeriod)
+		kOut[i] = k
+		dOut[i] = d
+		jOut[i] = 3*k - 2*d
+		prevK = k
+		prevD = d
+	}
+	return KDJResult{K: kOut, D: dOut, J: jOut}
+}

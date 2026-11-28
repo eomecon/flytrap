@@ -1,0 +1,36 @@
+package indicator
+
+// MACDResult 保存 MACD 的三条序列。
+type MACDResult struct {
+	DIF  []float64
+	DEA  []float64
+	HIST []float64
+}
+
+// MACD 计算 DIF、DEA 与柱状图，柱状图采用国内常用的 2*(DIF-DEA)。
+func MACD(closes []float64, fast, slow, signal int) MACDResult {
+	if fast <= 0 {
+		fast = 12
+	}
+	if slow <= 0 {
+		slow = 26
+	}
+	if signal <= 0 {
+		signal = 9
+	}
+	if fast > slow {
+		fast, slow = slow, fast
+	}
+	emaFast := EMA(closes, fast)
+	emaSlow := EMA(closes, slow)
+	dif := make([]float64, len(closes))
+	for i := 0; i < len(closes); i++ {
+		dif[i] = emaFast[i] - emaSlow[i]
+	}
+	dea := EMA(dif, signal)
+	hist := make([]float64, len(closes))
+	for i := 0; i < len(closes); i++ {
+		hist[i] = 2 * (dif[i] - dea[i])
+	}
+	return MACDResult{DIF: dif, DEA: dea, HIST: hist}
+}

@@ -1,0 +1,32 @@
+package indicator
+
+import "math"
+
+// EMA 计算指数移动平均，前 period-1 个位置为 NaN。
+// 首个有效值使用前 period 个有效数据的 SMA 作为种子，允许序列以 NaN 开头。
+func EMA(values []float64, period int) []float64 {
+	out := NaN(len(values))
+	if period <= 0 {
+		return out
+	}
+	start := -1
+	for i := 0; i < len(values); i++ {
+		if !math.IsNaN(values[i]) {
+			start = i
+			break
+		}
+	}
+	if start < 0 || start+period > len(values) {
+		return out
+	}
+	sum := 0.0
+	for i := start; i < start+period; i++ {
+		sum += values[i]
+	}
+	out[start+period-1] = sum / float64(period)
+	k := 2.0 / float64(period+1)
+	for i := start + period; i < len(values); i++ {
+		out[i] = values[i]*k + out[i-1]*(1-k)
+	}
+	return out
+}

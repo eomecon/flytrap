@@ -1,0 +1,478 @@
+package resonance
+
+import (
+	"math"
+	"time"
+
+	"github.com/eomecon/flytrap/indicator"
+	"github.com/eomecon/flytrap/market"
+)
+
+// Direction 表示共振方向。
+type Direction int
+
+const (
+	Sell    Direction = -1
+	Neutral Direction = 0
+	Buy     Direction = 1
+)
+
+// String 返回方向名称。
+func (d Direction) String() string {
+	switch d {
+	case Buy:
+		return "buy"
+	case Sell:
+		return "sell"
+	default:
+		return "neutral"
+	}
+}
+
+// Weights 是各指标在共振评分中的权重，设为 0 可关闭某个指标。
+type Weights struct {
+	EMA  float64
+	MACD float64
+	KDJ  float64
+	BOLL float64
+	RSI  float64
+	OBV  float64
+	SAR  float64
+}
+
+// Config 是共振算法的参数，建议从 DefaultConfig() 开始修改。
+type Config struct {
+	EMAFast, EMASlow int
+	EMAFullSpread    float64
+
+	MACDFast, MACDSlow, MACDSignal int
+
+	KDJPeriod, KDJKPeriod, KDJDPeriod int
+
+	BOLLPeriod int
+	BOLLMult   float64
+
+	ATRPeriod   int
+	ATRStopMult float64
+	MinATRPct   float64
+
+	RSIPeriod int
+
+	OBVPeriod int
+
+	SARStep, SARMax float64
+
+	Weights       Weights
+	BuyThreshold  float64
+	SellThreshold float64
+	MinAlignment  float64
+}
+
+// DefaultConfig 返回一套常用的共振参数。
+func DefaultConfig() Config {
+	return Config{
+		EMAFast:       12,
+		EMASlow:       26,
+		EMAFullSpread: 0.02,
+
+		MACDFast:   12,
+		MACDSlow:   26,
+		MACDSignal: 9,
+
+		KDJPeriod:  9,
+		KDJKPeriod: 3,
+		KDJDPeriod: 3,
+
+		BOLLPeriod: 20,
+		BOLLMult:   2,
+
+		ATRPeriod:   14,
+		ATRStopMult: 2,
+		MinATRPct:   0,
+
+		RSIPeriod: 14,
+		OBVPeriod: 30,
+
+		SARStep: 0.02,
+		SARMax:  0.2,
+
+		Weights: Weights{
+			EMA:  1.5,
+			MACD: 1.5,
+			KDJ:  1,
+			BOLL: 1,
+			RSI:  1,
+			OBV:  1,
+			SAR:  1,
+		},
+
+		BuyThreshold:  40,
+		SellThreshold: -40,
+		MinAlignment:  0.5,
+	}
+}
+
+// Vote 是单个指标在当前 K 线上的投票。
+type Vote struct {
+	Indicator string  `json:"indicator"`
+	Value     float64 `json:"value"`
+	Score     float64 `json:"score"`
+	Weight    float64 `json:"weight"`
+}
+
+// Result 是单根 K 线的共振结果。
+type Result struct {
+	Time      time.Time `json:"time"`
+	Close     float64   `json:"close"`
+	Score     float64   `json:"score"`
+	Direction Direction `json:"direction"`
+	Alignment float64   `json:"alignment"`
+	Ready     bool      `json:"ready"`
+	Filtered  bool      `json:"filtered"`
+	ATR       float64   `json:"atr"`
+	ATRPct    float64   `json:"atrPct"`
+	StopLoss  float64   `json:"stopLoss"`
+	Votes     []Vote    `json:"votes"`
+}
+
+// Evaluate 对整段 K 线逐根计算共振结果。
+func Evaluate(candles []market.Candle, cfg Config) []Result {
+	cfg = normalizeConfig(cfg)
+	n := len(candles)
+	results := make([]Result, n)
+	if n == 0 {
+		return results
+	}
+
+	closes := market.Closes(candles)
+	emaFast := indicator.EMA(closes, cfg.EMAFast)
+	emaSlow := indicator.EMA(closes, cfg.EMASlow)
+	macd := indicator.MACD(closes, cfg.MACDFast, cfg.MACDSlow, cfg.MACDSignal)
+	kdj := indicator.KDJ(candles, cfg.KDJPeriod, cfg.KDJKPeriod, cfg.KDJDPeriod)
+	boll := indicator.BOLL(closes, cfg.BOLLPeriod, cfg.BOLLMult)
+	atr := indicator.ATR(candles, cfg.ATRPeriod)
+	rsi := indicator.RSI(closes, cfg.RSIPeriod)
+	obv := indicator.OBV(candles)
+	sar := indicator.SAR(candles, cfg.SARStep, cfg.SARMax)
+
+	warmup := maxInt(
+		cfg.EMASlow-1,
+		effectiveMACDSlow(cfg)+cfg.MACDSignal-2,
+		cfg.KDJPeriod-1,
+		cfg.BOLLPeriod-1,
+		cfg.ATRPeriod-1,
+		cfg.RSIPeriod,
+		cfg.OBVPeriod,
+	)
+
+	for i := 0; i < n; i++ {
+		atrValue := atr[i]
+		if math.IsNaN(atrValue) {
+			atrValue = 0
+		}
+		atrPct := 0.0
+		if candles[i].Close != 0 && atrValue != 0 {
+			atrPct = atrValue / candles[i].Close * 100
+		}
+		r := Result{
+			Time:   candles[i].Time,
+			Close:  candles[i].Close,
+			ATR:    atrValue,
+			ATRPct: atrPct,
+			Votes:  []Vote{},
+		}
+		if i < warmup || math.IsNaN(emaSlow[i]) || math.IsNaN(macd.DEA[i]) ||
+			math.IsNaN(kdj.K[i]) || math.IsNaN(boll.Middle[i]) ||
+			math.IsNaN(atr[i]) || math.IsNaN(rsi[i]) {
+			results[i] = r
+			continue
+		}
+
+		r.Ready = true
+		votes := make([]Vote, 0, 7)
+		votes = append(votes, emaVote(i, emaFast, emaSlow, cfg))
+		votes = append(votes, macdVote(i, macd, cfg))
+		votes = append(votes, kdjVote(i, kdj, cfg))
+		votes = append(votes, bollVote(i, candles[i].Close, boll, cfg))
+		votes = append(votes, rsiVote(i, rsi, cfg))
+		votes = append(votes, obvVote(i, candles, obv, cfg))
+		votes = append(votes, sarVote(i, candles, sar, cfg))
+		r.Votes = votes
+
+		totalWeight := 0.0
+		weighted := 0.0
+		for _, v := range votes {
+			if v.Weight <= 0 {
+				continue
+			}
+			totalWeight += v.Weight
+			weighted += v.Weight * v.Score
+		}
+		if totalWeight > 0 {
+			r.Score = weighted / totalWeight * 100
+			dir := sign(r.Score)
+			if dir != 0 {
+				agree := 0.0
+				for _, v := range votes {
+					if v.Weight > 0 && sign(v.Score) == dir {
+						agree += v.Weight
+					}
+				}
+				r.Alignment = agree / totalWeight
+			}
+		}
+
+		if cfg.MinATRPct > 0 && r.ATRPct < cfg.MinATRPct {
+			r.Filtered = true
+		}
+		if !r.Filtered && r.Score >= cfg.BuyThreshold && r.Alignment >= cfg.MinAlignment {
+			r.Direction = Buy
+			r.StopLoss = r.Close - cfg.ATRStopMult*atr[i]
+		} else if !r.Filtered && r.Score <= cfg.SellThreshold && r.Alignment >= cfg.MinAlignment {
+			r.Direction = Sell
+			r.StopLoss = r.Close + cfg.ATRStopMult*atr[i]
+		}
+		results[i] = r
+	}
+	return results
+}
+
+// Latest 返回最后一根 K 线的共振结果。
+func Latest(candles []market.Candle, cfg Config) (Result, bool) {
+	results := Evaluate(candles, cfg)
+	if len(results) == 0 {
+		return Result{}, false
+	}
+	return results[len(results)-1], true
+}
+
+func emaVote(i int, fast, slow []float64, cfg Config) Vote {
+	spread := 0.0
+	if slow[i] != 0 {
+		spread = (fast[i] - slow[i]) / slow[i]
+	}
+	return Vote{
+		Indicator: "EMA",
+		Value:     spread * 100,
+		Score:     clamp(spread/cfg.EMAFullSpread, -1, 1),
+		Weight:    cfg.Weights.EMA,
+	}
+}
+
+func macdVote(i int, m indicator.MACDResult, cfg Config) Vote {
+	diff := m.DIF[i] - m.DEA[i]
+	base := 0.0
+	if math.Abs(diff) > 1e-9*(math.Abs(m.DIF[i])+math.Abs(m.DEA[i])+1) {
+		base = sign(diff)
+	}
+	zero := sign(m.DIF[i])
+	mom := 0.0
+	if i > 0 && !math.IsNaN(m.HIST[i-1]) {
+		delta := m.HIST[i] - m.HIST[i-1]
+		if math.Abs(delta) > 1e-9*(math.Abs(m.HIST[i])+math.Abs(m.HIST[i-1])+1) {
+			mom = sign(delta)
+		}
+	}
+	return Vote{
+		Indicator: "MACD",
+		Value:     m.HIST[i],
+		Score:     clamp(0.5*base+0.25*zero+0.25*mom, -1, 1),
+		Weight:    cfg.Weights.MACD,
+	}
+}
+
+func kdjVote(i int, kdj indicator.KDJResult, cfg Config) Vote {
+	k := kdj.K[i]
+	d := kdj.D[i]
+	score := clamp((k-d)/20, -1, 1)
+	if k < 20 {
+		score = clamp(score+0.2, -1, 1)
+	} else if k > 80 {
+		score = clamp(score-0.2, -1, 1)
+	}
+	return Vote{
+		Indicator: "KDJ",
+		Value:     k,
+		Score:     score,
+		Weight:    cfg.Weights.KDJ,
+	}
+}
+
+func bollVote(i int, close float64, boll indicator.BOLLResult, cfg Config) Vote {
+	half := boll.Upper[i] - boll.Middle[i]
+	pctB := 0.5
+	score := 0.0
+	if half > 0 {
+		pctB = (close - boll.Lower[i]) / (boll.Upper[i] - boll.Lower[i])
+		score = clamp((close-boll.Middle[i])/half, -1, 1)
+	}
+	return Vote{
+		Indicator: "BOLL",
+		Value:     pctB,
+		Score:     score,
+		Weight:    cfg.Weights.BOLL,
+	}
+}
+
+func rsiVote(i int, rsi []float64, cfg Config) Vote {
+	return Vote{
+		Indicator: "RSI",
+		Value:     rsi[i],
+		Score:     clamp((rsi[i]-50)/20, -1, 1),
+		Weight:    cfg.Weights.RSI,
+	}
+}
+
+func obvVote(i int, candles []market.Candle, obv []float64, cfg Config) Vote {
+	score := 0.0
+	start := i - cfg.OBVPeriod
+	if start >= 0 && !math.IsNaN(obv[i]) && !math.IsNaN(obv[start]) {
+		volSum := 0.0
+		for j := start + 1; j <= i; j++ {
+			volSum += candles[j].Volume
+		}
+		if volSum > 0 {
+			score = clamp((obv[i]-obv[start])/volSum, -1, 1)
+		}
+	}
+	return Vote{
+		Indicator: "OBV",
+		Value:     obv[i],
+		Score:     score,
+		Weight:    cfg.Weights.OBV,
+	}
+}
+
+func sarVote(i int, candles []market.Candle, sar []float64, cfg Config) Vote {
+	score := 0.0
+	if sar[i] < candles[i].Close {
+		score = 1
+	} else if sar[i] > candles[i].Close {
+		score = -1
+	}
+	return Vote{
+		Indicator: "SAR",
+		Value:     sar[i],
+		Score:     score,
+		Weight:    cfg.Weights.SAR,
+	}
+}
+
+func normalizeConfig(c Config) Config {
+	d := DefaultConfig()
+	if c == (Config{}) {
+		return d
+	}
+	if c.EMAFast <= 0 {
+		c.EMAFast = d.EMAFast
+	}
+	if c.EMASlow <= 0 {
+		c.EMASlow = d.EMASlow
+	}
+	if c.EMAFullSpread <= 0 {
+		c.EMAFullSpread = d.EMAFullSpread
+	}
+	if c.MACDFast <= 0 {
+		c.MACDFast = d.MACDFast
+	}
+	if c.MACDSlow <= 0 {
+		c.MACDSlow = d.MACDSlow
+	}
+	if c.MACDSignal <= 0 {
+		c.MACDSignal = d.MACDSignal
+	}
+	if c.KDJPeriod <= 0 {
+		c.KDJPeriod = d.KDJPeriod
+	}
+	if c.KDJKPeriod <= 0 {
+		c.KDJKPeriod = d.KDJKPeriod
+	}
+	if c.KDJDPeriod <= 0 {
+		c.KDJDPeriod = d.KDJDPeriod
+	}
+	if c.BOLLPeriod <= 0 {
+		c.BOLLPeriod = d.BOLLPeriod
+	}
+	if c.BOLLMult <= 0 {
+		c.BOLLMult = d.BOLLMult
+	}
+	if c.ATRPeriod <= 0 {
+		c.ATRPeriod = d.ATRPeriod
+	}
+	if c.ATRStopMult <= 0 {
+		c.ATRStopMult = d.ATRStopMult
+	}
+	if c.MinATRPct < 0 {
+		c.MinATRPct = 0
+	}
+	if c.RSIPeriod <= 0 {
+		c.RSIPeriod = d.RSIPeriod
+	}
+	if c.OBVPeriod <= 0 {
+		c.OBVPeriod = d.OBVPeriod
+	}
+	if c.SARStep <= 0 {
+		c.SARStep = d.SARStep
+	}
+	if c.SARMax <= 0 {
+		c.SARMax = d.SARMax
+	}
+	if c.SARMax < c.SARStep {
+		c.SARMax = c.SARStep
+	}
+	if c.Weights == (Weights{}) {
+		c.Weights = d.Weights
+	}
+	if c.BuyThreshold == 0 && c.SellThreshold == 0 {
+		c.BuyThreshold = d.BuyThreshold
+		c.SellThreshold = d.SellThreshold
+	} else {
+		if c.BuyThreshold == 0 {
+			c.BuyThreshold = -c.SellThreshold
+		}
+		if c.SellThreshold == 0 {
+			c.SellThreshold = -c.BuyThreshold
+		}
+	}
+	if c.MinAlignment < 0 {
+		c.MinAlignment = 0
+	}
+	return c
+}
+
+func clamp(x, low, high float64) float64 {
+	if x < low {
+		return low
+	}
+	if x > high {
+		return high
+	}
+	return x
+}
+
+func sign(x float64) float64 {
+	if x > 0 {
+		return 1
+	}
+	if x < 0 {
+		return -1
+	}
+	return 0
+}
+
+func maxInt(values ...int) int {
+	m := values[0]
+	for i := 1; i < len(values); i++ {
+		if values[i] > m {
+			m = values[i]
+		}
+	}
+	return m
+}
+
+func effectiveMACDSlow(cfg Config) int {
+	if cfg.MACDFast > cfg.MACDSlow {
+		return cfg.MACDFast
+	}
+	return cfg.MACDSlow
+}

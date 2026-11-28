@@ -1,0 +1,72 @@
+package indicator
+
+import "math"
+
+// NaN 返回长度为 n、元素均为 NaN 的序列，用于指标预热期对齐。
+func NaN(n int) []float64 {
+	out := make([]float64, n)
+	for i := 0; i < n; i++ {
+		out[i] = math.NaN()
+	}
+	return out
+}
+
+// SMA 计算简单移动平均，前 period-1 个位置为 NaN。
+func SMA(values []float64, period int) []float64 {
+	out := NaN(len(values))
+	if period <= 0 || len(values) < period {
+		return out
+	}
+	sum := 0.0
+	for i := 0; i < period; i++ {
+		sum += values[i]
+	}
+	out[period-1] = sum / float64(period)
+	for i := period; i < len(values); i++ {
+		sum += values[i] - values[i-period]
+		out[i] = sum / float64(period)
+	}
+	return out
+}
+
+// stddev 计算总体标准差，前 period-1 个位置为 NaN。
+func stddev(values []float64, period int) []float64 {
+	out := NaN(len(values))
+	if period <= 0 || len(values) < period {
+		return out
+	}
+	for i := period - 1; i < len(values); i++ {
+		mean := 0.0
+		for j := i - period + 1; j <= i; j++ {
+			mean += values[j]
+		}
+		mean /= float64(period)
+		sum := 0.0
+		for j := i - period + 1; j <= i; j++ {
+			d := values[j] - mean
+			sum += d * d
+		}
+		out[i] = math.Sqrt(sum / float64(period))
+	}
+	return out
+}
+
+func clamp(x, low, high float64) float64 {
+	if x < low {
+		return low
+	}
+	if x > high {
+		return high
+	}
+	return x
+}
+
+func sign(x float64) float64 {
+	if x > 0 {
+		return 1
+	}
+	if x < 0 {
+		return -1
+	}
+	return 0
+}

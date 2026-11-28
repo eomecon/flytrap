@@ -1,0 +1,27 @@
+package indicator
+
+// BOLLResult 保存布林带的三条序列。
+type BOLLResult struct {
+	Upper  []float64
+	Middle []float64
+	Lower  []float64
+}
+
+// BOLL 计算布林带，中轨为 SMA，上下轨为中轨 ± mult 倍总体标准差。
+func BOLL(closes []float64, period int, mult float64) BOLLResult {
+	if period <= 0 {
+		period = 20
+	}
+	if mult == 0 {
+		mult = 2
+	}
+	mid := SMA(closes, period)
+	sd := stddev(closes, period)
+	upper := make([]float64, len(closes))
+	lower := make([]float64, len(closes))
+	for i := 0; i < len(closes); i++ {
+		upper[i] = mid[i] + mult*sd[i]
+		lower[i] = mid[i] - mult*sd[i]
+	}
+	return BOLLResult{Upper: upper, Middle: mid, Lower: lower}
+}

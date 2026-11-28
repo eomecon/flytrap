@@ -1,0 +1,44 @@
+package indicator
+
+import (
+	"math"
+
+	"github.com/eomecon/flytrap/market"
+)
+
+// TrueRange 计算真实波幅序列。
+func TrueRange(candles []market.Candle) []float64 {
+	n := len(candles)
+	tr := make([]float64, n)
+	for i := 0; i < n; i++ {
+		tr[i] = candles[i].High - candles[i].Low
+		if i > 0 {
+			prev := candles[i-1].Close
+			tr[i] = math.Max(tr[i], math.Abs(candles[i].High-prev))
+			tr[i] = math.Max(tr[i], math.Abs(candles[i].Low-prev))
+		}
+	}
+	return tr
+}
+
+// ATR 使用 Wilder 平滑计算平均真实波幅，前 period-1 个位置为 NaN。
+func ATR(candles []market.Candle, period int) []float64 {
+	n := len(candles)
+	out := NaN(n)
+	if period <= 0 {
+		period = 14
+	}
+	if n < period {
+		return out
+	}
+	tr := TrueRange(candles)
+	sum := 0.0
+	for i := 0; i < period; i++ {
+		sum += tr[i]
+	}
+	out[period-1] = sum / float64(period)
+	for i := period; i < n; i++ {
+		out[i] = (out[i-1]*float64(period-1) + tr[i]) / float64(period)
+	}
+	return out
+}

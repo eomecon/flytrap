@@ -1,0 +1,38 @@
+package market
+
+import "time"
+
+// Candle 表示一根 OHLCV K 线。
+type Candle struct {
+	Time   time.Time `json:"time"`
+	Open   float64   `json:"open"`
+	High   float64   `json:"high"`
+	Low    float64   `json:"low"`
+	Close  float64   `json:"close"`
+	Volume float64   `json:"volume"`
+}
+
+// Opens 返回开盘价序列。
+func Opens(candles []Candle) []float64 {
+	return [c.Open for c in candles]
+}
+
+// Highs 返回最高价序列。
+func Highs(candles []Candle) []float64 {
+	return [c.High for c in candles]
+}
+
+// Lows 返回最低价序列。
+func Lows(candles []Candle) []float64 {
+	return [c.Low for c in candles]
+}
+
+// Closes 返回收盘价序列。
+func Closes(candles []Candle) []float64 {
+	return [c.Close for c in candles]
+}
+
+// Volumes 返回成交量序列。
+func Volumes(candles []Candle) []float64 {
+	return [c.Volume for c in candles]
+}

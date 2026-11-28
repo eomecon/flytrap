@@ -1,0 +1,23 @@
+package indicator
+
+import "github.com/eomecon/flytrap/market"
+
+// OBV 计算能量潮指标，首根 K 线记为 0。
+func OBV(candles []market.Candle) []float64 {
+	n := len(candles)
+	out := make([]float64, n)
+	if n == 0 {
+		return out
+	}
+	for i := 1; i < n; i++ {
+		switch {
+		case candles[i].Close > candles[i-1].Close:
+			out[i] = out[i-1] + candles[i].Volume
+		case candles[i].Close < candles[i-1].Close:
+			out[i] = out[i-1] - candles[i].Volume
+		default:
+			out[i] = out[i-1]
+		}
+	}
+	return out
+}

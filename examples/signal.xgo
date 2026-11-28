@@ -1,0 +1,29 @@
+import (
+	"fmt"
+	"time"
+
+	"github.com/eomecon/flytrap/market"
+	"github.com/eomecon/flytrap/resonance"
+)
+
+candles := make([]market.Candle, 0, 120)
+for i := 0; i < 120; i++ {
+	close := 10 + float64(i)*0.1
+	candles <- market.Candle{
+		Time:   time.Unix(int64(1700000000+i*86400), 0),
+		Open:   close - 0.05,
+		High:   close + 0.6,
+		Low:    close - 0.6,
+		Close:  close,
+		Volume: 1000 + float64(i)*20,
+	}
+}
+
+r, ok := resonance.Latest(candles, resonance.DefaultConfig())
+if ok && r.Ready {
+	fmt.Printf("direction=%v score=%.1f alignment=%.2f close=%.2f stop=%.2f\n",
+		r.Direction, r.Score, r.Alignment, r.Close, r.StopLoss)
+	for _, v := range r.Votes {
+		fmt.Printf("  %-5s score=%+.2f weight=%.1f\n", v.Indicator, v.Score, v.Weight)
+	}
+}
