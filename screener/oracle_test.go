@@ -27,7 +27,7 @@ func dataDir(t *testing.T) string {
 		dir = defaultDataDir
 	}
 	if _, err := os.Stat(dir); err != nil {
-		t.Skipf("sample data not available at %s: %v", dir, err)
+		t.Skipf("GOLDEN NOT VERIFIED: data dir missing (set FLYTRAP_DATA_DIR; looked at %s)", dir)
 	}
 	return dir
 }
@@ -47,12 +47,12 @@ func screenFullRange(t *testing.T, from, to string, cfg Config) Result {
 // byte-identical to the reference implementation's own output.
 func TestGoldenFullRange(t *testing.T) {
 	got := screenFullRange(t, "2024-03-11", "2026-11-27", DefaultConfig())
-	readGolden(t, "gobt_full_20240311_20261127.csv")
+	readGolden(t, "gobt_full_v2_B.csv")
 	var buf bytes.Buffer
 	if err := WriteCSV(&buf, got.Picks); err != nil {
 		t.Fatalf("WriteCSV: %v", err)
 	}
-	golden, err := os.ReadFile(filepath.Join("testdata", "gobt_full_20240311_20261127.csv"))
+	golden, err := os.ReadFile(filepath.Join("testdata", "gobt_full_v2_B.csv"))
 	if err != nil {
 		t.Fatalf("read golden: %v", err)
 	}
@@ -74,12 +74,12 @@ func TestGoldenFullRange(t *testing.T) {
 // TestGoldenSingleDay pins the single-day output for 2024-09-30.
 func TestGoldenSingleDay(t *testing.T) {
 	got := screenFullRange(t, "2024-09-30", "2024-09-30", DefaultConfig())
-	readGolden(t, "gobt_day_20240930.csv")
+	readGolden(t, "gobt_day_v2.csv")
 	var buf bytes.Buffer
 	if err := WriteCSV(&buf, got.Picks); err != nil {
 		t.Fatalf("WriteCSV: %v", err)
 	}
-	golden, err := os.ReadFile(filepath.Join("testdata", "gobt_day_20240930.csv"))
+	golden, err := os.ReadFile(filepath.Join("testdata", "gobt_day_v2.csv"))
 	if err != nil {
 		t.Fatalf("read golden: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestGoldenSingleDay(t *testing.T) {
 // picks are the 1,447 backtest events plus the head/tail rows the backtest's
 // evaluation window never reached.
 func TestGoldenSplitAccountsForEveryRow(t *testing.T) {
-	rows := readGolden(t, "gobt_full_20240311_20261127.csv")
+	rows := readGolden(t, "gobt_full_v2_B.csv")
 	const oracleLo, oracleHi = "2024-06-11", "2026-10-26"
 	head, inSpan, tail := 0, 0, 0
 	for _, r := range rows {

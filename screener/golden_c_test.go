@@ -56,7 +56,7 @@ func TestGoldenFullRangeWithA(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.WithA = true
 	res := screenFullRange(t, "2024-03-11", "2026-11-27", cfg)
-	assertGoldenBytes(t, res.Picks, "gobt_full_withA.csv")
+	assertGoldenBytes(t, res.Picks, "gobt_full_v2_A.csv")
 	if mainN, gemN := Counts(res.Picks); len(res.Picks) != 955 || mainN != 684 || gemN != 271 {
 		t.Fatalf("counts = %d (main %d / gem %d), want 955 (684 / 271)", len(res.Picks), mainN, gemN)
 	}
@@ -71,7 +71,7 @@ func TestGoldenSingleDayWithA(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.WithA = true
 	res := screenFullRange(t, "2024-09-30", "2024-09-30", cfg)
-	assertGoldenBytes(t, res.Picks, "gobt_day_20240930_withA.csv")
+	assertGoldenBytes(t, res.Picks, "gobt_dayA_v2.csv")
 	if len(res.Picks) != 103 {
 		t.Fatalf("single day -with-a = %d rows, want 103", len(res.Picks))
 	}
@@ -109,10 +109,10 @@ func TestGoldenFullWithC(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.WithC = true
 	res := screenFullRange(t, "2024-03-11", "2026-11-27", cfg)
-	checkLargeGolden(t, res.Picks, "gobt_full_withC.csv", 57751,
-		"0362141728948ce650ce05b1fe2b67303778915e59a7faf222933ac61ed5d5eb")
-	if mainN, gemN := Counts(res.Picks); mainN != 30693 || gemN != 27058 {
-		t.Fatalf("split = main %d / gem %d, want 30693 / 27058", mainN, gemN)
+	checkLargeGolden(t, res.Picks, "gobt_full_v2_C.csv", 57747,
+		"2a034fe1351592ae6d10bb5f5268f953811ebfc003d275bad48b93fdefd0afd8")
+	if mainN, gemN := Counts(res.Picks); mainN != 30689 || gemN != 27058 {
+		t.Fatalf("split = main %d / gem %d, want 30689 / 27058", mainN, gemN)
 	}
 }
 
@@ -121,10 +121,10 @@ func TestGoldenFullWithAAndC(t *testing.T) {
 	cfg.WithA = true
 	cfg.WithC = true
 	res := screenFullRange(t, "2024-03-11", "2026-11-27", cfg)
-	checkLargeGolden(t, res.Picks, "gobt_full_withAC.csv", 14721,
-		"8694bc97760c679026951c81455e35f8f12605a34b85b209a5d33c200cbc7217")
-	if mainN, gemN := Counts(res.Picks); mainN != 7274 || gemN != 7447 {
-		t.Fatalf("split = main %d / gem %d, want 7274 / 7447", mainN, gemN)
+	checkLargeGolden(t, res.Picks, "gobt_full_v2_AC.csv", 14720,
+		"b5a1db3b086b56bc8a72268ec7107d9b948ac6e06727103255d91566b88022b8")
+	if mainN, gemN := Counts(res.Picks); mainN != 7273 || gemN != 7447 {
+		t.Fatalf("split = main %d / gem %d, want 7273 / 7447", mainN, gemN)
 	}
 }
 
@@ -232,40 +232,28 @@ func isCReason(s string) bool {
 		bytes.Contains([]byte(s), []byte("/3; "))
 }
 
-// TestYizibanOnBranchC pins the one-word split between the branches: B never
-// emits such a bar, while C has no one-word filter, so the reference's withC run
-// carries the same 4 soft one-word rows and they must be reproduced.
-func TestYizibanOnBranchC(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.WithC = true
-	res := screenFullRange(t, "2024-03-11", "2026-11-27", cfg)
-	want := [][2]string{
-		{"2025-06-17", "sh600775"},
-		{"2025-08-25", "sh601006"},
-		{"2026-02-09", "sh601985"},
-		{"2026-02-12", "sz002272"},
+// TestYizibanNeverEmitted pins that 一字 bars are dropped on both branches: the
+// is_yiziban column exists only to match the reference's output format and is 0
+// in every flag combination.
+func TestYizibanNeverEmitted(t *testing.T) {
+	combos := []struct {
+		name string
+		cfg  Config
+	}{
+		{"B", DefaultConfig()},
+		{"A", func() Config { c := DefaultConfig(); c.WithA = true; return c }()},
+		{"C", func() Config { c := DefaultConfig(); c.WithC = true; return c }()},
+		{"AC", func() Config { c := DefaultConfig(); c.WithA, c.WithC = true, true; return c }()},
 	}
-	var got [][2]string
-	for _, p := range res.Picks {
-		if p.IsYiziban {
-			got = append(got, [2]string{p.Date, p.Code})
-		}
-	}
-	if len(got) != len(want) {
-		t.Fatalf("withC is_yiziban=1 rows = %d %v, want %d %v", len(got), got, len(want), want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("withC is_yiziban row %d = %v, want %v", i, got[i], want[i])
-		}
-	}
-	// The default (B-only) list must never carry the flag.
-	if base := screenFullRange(t, "2024-03-11", "2026-11-27", DefaultConfig()); base.Picks != nil {
-		for _, p := range base.Picks {
+	for _, combo := range combos {
+		res := screenFullRange(t, "2024-03-11", "2026-11-27", combo.cfg)
+		for _, p := range res.Picks {
 			if p.IsYiziban {
-				t.Fatalf("default list carries is_yiziban=1: %s %s", p.Date, p.Code)
+				t.Fatalf("%s: is_yiziban=1 row emitted (%s %s); 一字 must be dropped on both branches",
+					combo.name, p.Date, p.Code)
 			}
 		}
+		t.Logf("%s: %d rows, all is_yiziban=0", combo.name, len(res.Picks))
 	}
 }
 

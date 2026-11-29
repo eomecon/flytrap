@@ -266,6 +266,10 @@ func ScreenSeries(s *Series, cfg Config) Result {
 		var cCnt int
 		if cfg.WithC {
 			c, cdd, cCnt = cOK(ind, bars, i)
+			if c && oneWord {
+				// 一字 bars are excluded from C as well (B and C behave the same).
+				c = false
+			}
 		}
 
 		var hit bool
@@ -297,7 +301,9 @@ func ScreenSeries(s *Series, cfg Config) Result {
 			IsNewHigh: !math.IsNaN(ind.maxC20[i]) && r.Close > ind.maxC20[i],
 			Plate:     s.Board,
 			LimitPct:  s.Gain * 100,
-			IsYiziban: oneWord,
+			// Always false: 一字 bars are dropped on both branches, so the column is
+			// kept only to match the reference's output format.
+			IsYiziban: false,
 			Reasons:   reasons,
 		})
 	}

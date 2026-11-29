@@ -228,10 +228,10 @@ A bar that matches both B and C is classified as **B**; there is one row per `(d
 
 一字 (one-word) exclusion: `High == Low` or `(High-Low)/Close[t-1] < 0.005`.
 
-- **Branch B**: such a bar is excluded outright — it never appears in the output. The count is reported in the console (`yiziban_excluded`), and `-show-excluded` prints the dropped bars. In the default list `is_yiziban` is therefore always `0`.
-- **Branch C**: no one-word filter (the reference does not have one). A C row whose bar is one-word is emitted normally with `is_yiziban=1` — in practice only soft one-word bars qualify, since `High == Low` implies `Close <= Open` and C requires `Close > Open`.
+- **Branch B**: such a bar is excluded outright — it never appears in the output. The count is reported in the console (`yiziban_excluded`), and `-show-excluded` prints the dropped bars.
+- **Branch C**: the same rule applies; a one-word bar is dropped there too, so the two branches agree.
 
-> `-with-c` 的名单里可能出现 `is_yiziban=1`（本期 4 行，均为软一字：`H≠L`、区间 <0.5%、且 `C>O`）。**标 1 的意思是当日接近一字、次日大概率买不进，不得下单**；默认口径（只 B）该列恒为 0。
+> 一字在 B、C 两条支路都直接排除、不输出；`is_yiziban` 列恒为 0，保留仅为对齐输出格式。
 
 Optional A filter (`-with-a`):
 
@@ -297,11 +297,11 @@ The output is checked byte-for-byte against the reference implementation's own f
 | Run | Rows | Check |
 | --- | --- | --- |
 | default, 2024-03-11..2026-11-27 | 1,510 (main 1,075 / gem 435) | byte-identical to `picks_all_B.csv` |
-| `-with-a` | 955 (main 684 / gem 271) | byte-identical to `gobt_full_withA.csv` |
-| `-with-c` | 57,751 (main 30,693 / gem 27,058) | count + sha256 + byte diff against `gobt_full_withC.csv` |
-| `-with-a -with-c` | 14,721 (main 7,274 / gem 7,447) | count + sha256 + byte diff against `gobt_full_withAC.csv` |
-| `-date 2024-09-30` | 103 (main 71 / gem 32) | byte-identical to `gobt_day_20240930.csv` |
-| `-date 2024-09-30 -with-a` | 103 | byte-identical to `gobt_day_20240930_withA.csv` |
+| `-with-a` | 955 (main 684 / gem 271) | byte-identical to `gobt_full_v2_A.csv` |
+| `-with-c` | 57,747 (main 30,689 / gem 27,058) | count + sha256 + byte diff against `gobt_full_v2_C.csv` |
+| `-with-a -with-c` | 14,720 (main 7,273 / gem 7,447) | count + sha256 + byte diff against `gobt_full_v2_AC.csv` |
+| `-date 2024-09-30` | 103 (main 71 / gem 32) | byte-identical to `gobt_day_v2.csv` |
+| `-date 2024-09-30 -with-a` | 103 | byte-identical to `gobt_dayA_v2.csv` |
 | `-from 2024-06-11 -to 2026-10-26` | 1,447 (main 1,036 / gem 411) | `(code, date)` set equals the backtest event set, 0 missing / 0 extra |
 
 Warm-up and calendar, as the reference implements them:

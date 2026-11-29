@@ -30,13 +30,11 @@ const (
 func screenerDataDir(t *testing.T) string {
 	t.Helper()
 	dir := os.Getenv("FLYTRAP_SCREENER_DATA")
-	source := "FLYTRAP_SCREENER_DATA"
 	if dir == "" {
 		dir = fallbackScreenerData
-		source = "the built-in fallback path"
 	}
 	if _, err := os.Stat(dir); err != nil {
-		t.Skipf("market data not found at %s (%s): set FLYTRAP_SCREENER_DATA to a directory of per-code CSV files", dir, source)
+		t.Skipf("GOLDEN NOT VERIFIED: data dir missing (set FLYTRAP_SCREENER_DATA; looked at %s)", dir)
 	}
 	return dir
 }
