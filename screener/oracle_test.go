@@ -260,13 +260,13 @@ func naiveSMA(values []float64, period int) []float64 {
 	return out
 }
 
-// readGolden parses a golden CSV into rows (header dropped) and skips the test
-// when the file is missing.
+// readGolden parses a vendored golden CSV into rows (header dropped). A missing
+// golden is a repository error, not a reason to skip: the files are committed.
 func readGolden(t *testing.T, name string) [][]string {
 	t.Helper()
 	f, err := os.Open(filepath.Join("testdata", name))
 	if err != nil {
-		t.Skipf("golden %s not available: %v", name, err)
+		t.Fatalf("read golden %s: %v (the file is committed under screener/testdata)", name, err)
 	}
 	defer f.Close()
 	recs, err := csv.NewReader(f).ReadAll()

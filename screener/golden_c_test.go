@@ -1,8 +1,16 @@
 package screener
 
+// If one of these goldens fails, do NOT loosen the assertion and do NOT widen a tolerance.
+// A red golden means the reference implementation or this port changed behaviour. The
+// process is: (a) confirm which side changed, (b) re-run the reference binary and re-freeze
+// the golden under a new version tag (v3, v4, ...) with its sha256 recorded, (c) have the
+// upstream lead recompute the acceptance numbers, (d) only then update the constants here.
+// Numbers in this file come from the reference build of gobt's picks mode; the pick-list
+// scope and the backtest event-set scope are NOT interchangeable (1,510 vs 1,447 today).
+
 // Golden and oracle tests for the -with-a / -with-c combinations. The reference
 // outputs live in testdata/ when small enough to vendor; the two large ones
-// (57,751 and 14,721 rows) stay outside the repo and are pinned by count plus
+// (57,747 and 14,720 rows) stay outside the repo and are pinned by count plus
 // sha256, with a head/tail row comparison when the reference files are present.
 
 import (
