@@ -4,46 +4,30 @@ package screener
 // picks.csv for the reference ranges, so a drift in any column, row count or
 // ordering fails loudly rather than being absorbed by a loose comparison.
 //
-// The market data lives outside this repo, so the directory is read from
-// FLYTRAP_SCREENER_DATA with a fallback to the snapshot used to build the
-// reference files. When the directory is absent the test SKIPS and says which
-// variable to set — it never passes silently.
+// The market data lives outside this repo. The directory comes from dataDir()
+// in oracle_test.go (FLYTRAP_SCREENER_DATA), shared with every other data-driven
+// test so there is one variable, not one per file. When the directory is absent
+// the test SKIPS and names that variable — it never passes silently.
 
 import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
-	"os"
 	"testing"
 )
 
 const (
-	fallbackScreenerData = "/data/home/kube/.orca/bots/wasp/bench/flytrap-oos/data"
-
 	// sha256 of the reference's own picks_all_B.csv (1,510 rows).
 	wantFullRangeSHA = "b233720de9c3c3b70d3d00d221444cea3bba34b3133ba6363747b92f82a79f4b"
 	// sha256 of the reference's own single-day output for 2024-09-30 (103 rows).
 	wantDay20240930SHA = "e0a249b00ecf6e5332335c736e7230f5e288304cd01f246a819b8736945722ff"
 )
 
-// screenerDataDir resolves the market-data directory or skips the test.
-func screenerDataDir(t *testing.T) string {
-	t.Helper()
-	dir := os.Getenv("FLYTRAP_SCREENER_DATA")
-	if dir == "" {
-		dir = fallbackScreenerData
-	}
-	if _, err := os.Stat(dir); err != nil {
-		t.Skipf("GOLDEN NOT VERIFIED: data dir missing (set FLYTRAP_SCREENER_DATA; looked at %s)", dir)
-	}
-	return dir
-}
-
 // lockedRun screens the given window and returns the encoded picks.csv plus the
 // row count, failing when the row count is not the expected one.
 func lockedRun(t *testing.T, from, to string, wantRows int) ([]byte, int) {
 	t.Helper()
-	series, _, err := LoadDir(screenerDataDir(t))
+	series, _, err := LoadDir(dataDir(t))
 	if err != nil {
 		t.Fatalf("LoadDir: %v", err)
 	}

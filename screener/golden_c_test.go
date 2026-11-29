@@ -24,19 +24,25 @@ import (
 	"testing"
 )
 
-const defaultGoldenDir = "/data/home/kube/.orca/bots/badger/bench/screener-golden"
+// Paths outside this repo that the reference comparison uses when they are
+// present. Nothing here is configurable: FLYTRAP_SCREENER_DATA (see dataDir) is
+// the only environment variable the package reads. When a path is absent the
+// test degrades to the checks that do not need it (count + sha256) or skips with
+// the path it expected.
+const (
+	// defaultGoldenDir holds the reference's own large output files (C / AC).
+	defaultGoldenDir = "/data/home/kube/.orca/bots/badger/bench/screener-golden"
+	// defaultEventsCSV is the frozen backtest event set (the date-floor oracle).
+	defaultEventsCSV = "/data/home/kube/.orca/bots/spider/bench/flytrap-v3/gobt/events_b_all_k20_none.csv"
+)
 
 // goldenDir returns the directory holding the reference's own output files, or
-// "" when it is unavailable.
+// "" when it is unavailable (the large-golden tests then verify count + sha256).
 func goldenDir() string {
-	dir := os.Getenv("FLYTRAP_GOLDEN_DIR")
-	if dir == "" {
-		dir = defaultGoldenDir
-	}
-	if _, err := os.Stat(dir); err != nil {
+	if _, err := os.Stat(defaultGoldenDir); err != nil {
 		return ""
 	}
-	return dir
+	return defaultGoldenDir
 }
 
 func sha256Hex(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
@@ -140,18 +146,14 @@ func TestGoldenFullWithAAndC(t *testing.T) {
 // starting where the backtest's calendar starts (2024-06-11) reproduces the
 // backtest event set exactly, with no extra flag.
 func TestDateFloorMatchesBacktestEvents(t *testing.T) {
-	path := os.Getenv("FLYTRAP_EVENTS_CSV")
-	if path == "" {
-		path = "/data/home/kube/.orca/bots/spider/bench/flytrap-v3/gobt/events_b_all_k20_none.csv"
-	}
-	f, err := os.Open(path)
+	f, err := os.Open(defaultEventsCSV)
 	if err != nil {
-		t.Skipf("backtest event set not available at %s: %v", path, err)
+		t.Skipf("backtest event set missing (expected at %s)", defaultEventsCSV)
 	}
 	recs, err := csv.NewReader(f).ReadAll()
 	f.Close()
 	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
+		t.Fatalf("read %s: %v", defaultEventsCSV, err)
 	}
 	want := map[[2]string]bool{}
 	for i, r := range recs {
@@ -183,7 +185,7 @@ func TestDateFloorMatchesBacktestEvents(t *testing.T) {
 	if len(missing) != 0 || len(extra) != 0 {
 		t.Fatalf("missing %d %v / extra %d %v", len(missing), headPairs(missing, 5), len(extra), headPairs(extra, 5))
 	}
-	t.Logf("date-floor run: 1447 rows, 0 missing / 0 extra against %s", filepath.Base(path))
+	t.Logf("date-floor run: 1447 rows, 0 missing / 0 extra against %s", filepath.Base(defaultEventsCSV))
 }
 
 // TestBranchCReasonTokens pins the C reasons format and the B-over-C precedence

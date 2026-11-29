@@ -166,11 +166,13 @@ The conditions are a **port of the reference implementation** (`gobt/picks.go` +
 ### Usage
 
 ```sh
-go run ./cmd/screener -data <dir>                       # the last trading day
-go run ./cmd/screener -data <dir> -date 2026-10-26
-go run ./cmd/screener -data <dir> -from 2026-09-01 -to 2026-10-26
-go run ./cmd/screener -data <dir> -from 2024-03-11 -to 2026-11-27 -with-c
+go run ./cmd/screener -data <dir> -date 2026-10-26                          # one day
+go run ./cmd/screener -data <dir> -from 2026-09-01 -to 2026-10-26           # a range
+go run ./cmd/screener -data <dir> -from 2024-03-11 -to 2026-11-27 -with-c   # full history, B ∨ C
+go run ./cmd/screener -data <dir>                                           # only the last trading day
 ```
+
+**Always pass a window explicitly.** With neither `-date` nor `-from`/`-to` the tool screens **only the last trading day** of the data — that is the documented default (contract §1), not a bug, but a bare invocation prints one or two rows and looks broken to a first-time user. Use `-from`/`-to` to see a real list.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -318,7 +320,22 @@ C 支路跳过       : 前 60 根（60 日回看）                      picks.g
 
 实现用 `i >= 21`（需要该票第 **22** 根才判），而数学上 `max(Close[t-20..t-1])` 只要 `t >= 20`（第 21 根）就够。实现比最小值**严一根**，这是参考实现的保守取值，照抄不改；效果是「某票自己的第 21 根」上出现的大阳线不会被选中。实测三个反例（参考实现同样不选）：`sh600505 2024-05-13`（idx 20、+10.03%、量比 2.18）、`sh603139 2024-05-09`（idx 20、+10.02%、量比 3.86）、`sh605169 2024-05-13`（idx 20、+10.75%、量比 2.01）——三条都满足涨幅+量比+新高+非一字，只因 `i>=21` 被挡。
 
-Two tests pin the acceptance hashes exactly (`TestSHA256FullRangeDefault`, `TestSHA256SingleDay20240930`): full range → `b233720de9c3c3b70d3d00d221444cea3bba34b3133ba6363747b92f82a79f4b` (1,510 rows), `2024-09-30` → `e0a249b00ecf6e5332335c736e7230f5e288304cd01f246a819b8736945722ff` (103 rows). They read the data directory from `FLYTRAP_SCREENER_DATA` and skip with that variable named when it is absent.
+Two tests pin the acceptance hashes exactly (`TestSHA256FullRangeDefault`, `TestSHA256SingleDay20240930`): full range → `b233720de9c3c3b70d3d00d221444cea3bba34b3133ba6363747b92f82a79f4b` (1,510 rows), `2024-09-30` → `e0a249b00ecf6e5332335c736e7230f5e288304cd01f246a819b8736945722ff` (103 rows).
+
+Tests read the market snapshot from one place only:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `FLYTRAP_SCREENER_DATA` | `/data/home/kube/.orca/bots/wasp/bench/flytrap-oos/data` | the per-code CSV directory; the only environment variable this package reads |
+
+```sh
+go test ./...                                                    # green; data-driven tests skip
+FLYTRAP_SCREENER_DATA=/path/to/data go test ./screener -v        # verifies against the reference
+FLYTRAP_SCREENER_DATA=/tmp/definitely-not-here-xyz go test ./screener -v
+#   --- SKIP: ... GOLDEN NOT VERIFIED: data dir missing (FLYTRAP_SCREENER_DATA=/tmp/definitely-not-here-xyz)
+```
+
+The vendored goldens are read from `screener/testdata/` by relative path; the two large reference files and the backtest event set are looked for at fixed absolute paths and, when absent, degrade to the count + sha256 checks (or skip with the path they expected). Nothing else is configurable.
 
 Branch C's measured value, with scope labels:
 

@@ -15,8 +15,9 @@ excluded on both branches, so `is_yiziban` is 0 in every row of every file.
 
 Two combinations are too large to vendor (4.9 MB / 1.5 MB). Their tests assert the
 row count and the sha256 of our own encoding, and additionally diff the whole file
-byte-for-byte when the reference copy is reachable via `FLYTRAP_GOLDEN_DIR`
-(default `/data/home/kube/.orca/bots/badger/bench/screener-golden`):
+byte-for-byte when the reference copy is present at
+`/data/home/kube/.orca/bots/badger/bench/screener-golden` (a fixed path, not an
+environment variable):
 
 | File | Command | Rows | sha256 |
 | --- | --- | --- | --- |

@@ -3,7 +3,8 @@ package screener
 // Tests in this file compare the package against the reference implementation.
 // The golden CSVs in testdata/ are committed; the market data is not, so the
 // data-driven tests skip when it is absent and `go test ./...` stays green
-// anywhere. Point FLYTRAP_DATA_DIR elsewhere to run them on another snapshot.
+// anywhere. Every test in the package resolves the market-data directory through
+// dataDir() below, i.e. from the single variable FLYTRAP_SCREENER_DATA.
 
 import (
 	"bytes"
@@ -18,16 +19,27 @@ import (
 	"github.com/eomecon/flytrap/market"
 )
 
-const defaultDataDir = "/data/home/kube/.orca/bots/wasp/bench/flytrap-oos/data"
+const (
+	// defaultDataDir is the snapshot the golden files were produced from.
+	defaultDataDir = "/data/home/kube/.orca/bots/wasp/bench/flytrap-oos/data"
 
+	// envDataDir is the only environment variable this package reads: the market
+	// data directory. There is exactly one name for it, used by every data-driven
+	// test (oracle, golden, hash-lock).
+	envDataDir = "FLYTRAP_SCREENER_DATA"
+)
+
+// dataDir returns the market-data directory, or skips the test naming the
+// variable and the resolved path. This is the only reader of the environment in
+// the package.
 func dataDir(t *testing.T) string {
 	t.Helper()
-	dir := os.Getenv("FLYTRAP_DATA_DIR")
+	dir := os.Getenv(envDataDir)
 	if dir == "" {
 		dir = defaultDataDir
 	}
 	if _, err := os.Stat(dir); err != nil {
-		t.Skipf("GOLDEN NOT VERIFIED: data dir missing (set FLYTRAP_DATA_DIR; looked at %s)", dir)
+		t.Skipf("GOLDEN NOT VERIFIED: data dir missing (%s=%s)", envDataDir, dir)
 	}
 	return dir
 }
