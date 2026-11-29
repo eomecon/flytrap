@@ -2,8 +2,8 @@
 // per-code OHLCV CSV files and prints the pick list with the reason each name
 // was picked. It is a screening tool, not a backtest: no returns, no win rates.
 //
-// Scope: only branch B (volume surge + 20-day breakout) is implemented.
-// Branch C (pullback after a surge) is not implemented; see README.
+// Branch C (pullback stabilisation) is not part of this tool; it lives in a
+// separate change.
 package main
 
 import (
@@ -23,13 +23,16 @@ func main() {
 		from    = flag.String("from", "", "range start, YYYY-MM-DD (inclusive)")
 		to      = flag.String("to", "", "range end, YYYY-MM-DD (inclusive)")
 		withA   = flag.Bool("with-a", false, "also require the A trend filter: SMA5 > SMA20, SMA5 rising 3 bars, SMA20[t] >= SMA20[t-1]")
+		withC   = flag.Bool("with-c", false, "add branch C (pullback off the 60-bar high, stabilising): B ∨ C")
+		volk    = flag.Float64("volk", screener.DefaultVolK, "volume-ratio threshold: Volume[t] / mean(Volume[t-5..t-1])")
 		out     = flag.String("out", "picks.csv", "output CSV path")
 		stats   = flag.Bool("stats", false, "print the load report: bar histogram, skipped and excluded codes")
+		showEx  = flag.Bool("show-excluded", false, "list the 一字 bars branch B dropped (terminal only; never in the CSV)")
 	)
 	flag.Usage = usage
 	flag.Parse()
 
-	if err := run(*dataDir, *date, *from, *to, *withA, *out, *stats); err != nil {
+	if err := run(*dataDir, *date, *from, *to, *withA, *withC, *volk, *out, *stats, *showEx); err != nil {
 		fmt.Fprintf(os.Stderr, "screener: %v\n", err)
 		os.Exit(1)
 	}
@@ -38,29 +41,35 @@ func main() {
 func usage() {
 	fmt.Fprintf(flag.CommandLine.Output(), `flytrap screener — daily pick list with reasons
 
-本期只实现 B 支路（放量突破）；C（大涨后回踩企稳）未实现。
-Only branch B is implemented (volume surge + 20-day breakout). Branch C
-(pullback after a surge) is NOT implemented; no MACD/RSI/OBV confirmations are
-evaluated.
+Branch B (volume surge + 20-day breakout) is the default. -with-c adds branch C
+(pullback off the 60-bar high, stabilising): B ∨ C. -with-a requires the A trend
+filter: A ∧ B, or A ∧ (B ∨ C) with -with-c.
+
+一字 (one-word limit-up) bars are excluded from the list and reported as
+yiziban_hard / yiziban_soft; -show-excluded prints them for inspection. They are
+never written to the CSV.
+
+Default range: the last trading day in -data.
 
 usage:
+  go run ./cmd/screener -data <dir>
   go run ./cmd/screener -data <dir> -date 2026-10-26
-  go run ./cmd/screener -data <dir> -from 2026-09-01 -to 2026-10-26
+  go run ./cmd/screener -data <dir> -from 2026-09-01 -to 2026-10-26 -with-c
 
 flags:
 `)
 	flag.PrintDefaults()
 }
 
-func run(dataDir, date, from, to string, withA bool, outPath string, stats bool) error {
+func run(dataDir, date, from, to string, withA, withC bool, volk float64, outPath string, stats, showEx bool) error {
 	if dataDir == "" {
 		return fmt.Errorf("-data is required")
 	}
 	if date != "" && (from != "" || to != "") {
 		return fmt.Errorf("-date cannot be combined with -from/-to")
 	}
-	if date == "" && from == "" && to == "" {
-		return fmt.Errorf("give -date, or -from/-to")
+	if volk <= 0 {
+		return fmt.Errorf("-volk must be > 0, got %v", volk)
 	}
 	for name, v := range map[string]string{"-date": date, "-from": from, "-to": to} {
 		if v == "" {
@@ -81,84 +90,62 @@ func run(dataDir, date, from, to string, withA bool, outPath string, stats bool)
 	if err != nil {
 		return err
 	}
+	defaulted := false
+	if from == "" && to == "" {
+		// Contract §1: no date means the last trading day in the data.
+		if len(rep.Dates) == 0 {
+			return fmt.Errorf("no bars loaded from %s", dataDir)
+		}
+		from, to = rep.Dates[len(rep.Dates)-1], rep.Dates[len(rep.Dates)-1]
+		defaulted = true
+	}
+
 	cfg := screener.DefaultConfig()
 	cfg.WithA = withA
+	cfg.WithC = withC
+	cfg.VolK = volk
+	cfg.From, cfg.To = from, to
 
-	inRange := func(d string) bool {
-		if from != "" && d < from {
-			return false
-		}
-		if to != "" && d > to {
-			return false
-		}
-		return true
-	}
+	res := screener.ScreenAll(series, cfg)
+	picks := res.Picks
 
-	all := screener.ScreenAll(series, cfg) // sorted by (date, code)
-	picks := make([]screener.Pick, 0, len(all))
-	for _, p := range all {
-		if inRange(p.Date) {
-			picks = append(picks, p)
-		}
-	}
-
-	days := make([]string, 0, len(rep.Dates))
-	for _, d := range rep.Dates {
-		if inRange(d) {
-			days = append(days, d)
-		}
-	}
-
-	fmt.Println("flytrap screener — 本期只实现 B 支路（放量突破）；C（大涨后回踩企稳）未实现 / branch B only")
+	fmt.Println("flytrap screener — 支路 B（放量突破）默认；-with-c 并入 C（大涨后回踩企稳）")
 	fmt.Printf("data=%s files=%d loaded=%d skipped_short=%d excluded_bse=%d excluded_unknown=%d\n",
 		dataDir, rep.Files, rep.Used, len(rep.SkippedShort), len(rep.ExcludedBSE), len(rep.ExcludedUnknown))
 	if stats {
 		printLoadReport(rep)
 	}
-	if len(days) > 0 {
-		fmt.Printf("days=%d %s..%s volK=%.2f with_a=%v\n", len(days), days[0], days[len(days)-1], cfg.VolK, cfg.WithA)
+	if defaulted {
+		fmt.Printf("no -date/-from/-to given: using the last trading day %s\n", from)
 	}
+	fmt.Printf("range=%s..%s volK=%.2f with_a=%v with_c=%v\n", from, to, cfg.VolK, cfg.WithA, cfg.WithC)
 	fmt.Println()
 
+	days := make([]string, 0, len(rep.Dates))
+	for _, d := range rep.Dates {
+		if d >= from && d <= to {
+			days = append(days, d)
+		}
+	}
 	byDay := map[string][]screener.Pick{}
 	for _, p := range picks {
 		byDay[p.Date] = append(byDay[p.Date], p)
 	}
-
-	var live, void int
 	daysWithPicks := 0
 	for _, d := range days {
 		list := byDay[d]
-		dayLive := make([]screener.Pick, 0, len(list))
-		dayVoid := make([]screener.Pick, 0, 1)
-		for _, p := range list {
-			if p.IsYiziban {
-				dayVoid = append(dayVoid, p)
-			} else {
-				dayLive = append(dayLive, p)
+		if len(list) == 0 {
+			if len(days) <= 40 {
+				fmt.Printf("%s  0 picks\n", d)
 			}
-		}
-		if len(dayLive) == 0 && len(dayVoid) == 0 {
-			fmt.Printf("%s  0 picks\n", d)
 			continue
 		}
-		if len(dayLive) > 0 {
-			daysWithPicks++
-			fmt.Printf("%s  picks=%d\n", d, len(dayLive))
-			fmt.Printf("  %-10s %9s %8s %7s  %-6s %s\n", "CODE", "CLOSE", "CHG%", "VOL", "PLATE", "REASONS")
-			for _, p := range dayLive {
-				fmt.Printf("  %-10s %9.3f %+7.2f%% %6.2fx  %-6s %s\n", p.Code, p.Close, p.PctChg, p.VolRatio, p.Plate, p.Reasons)
-			}
-			live += len(dayLive)
+		daysWithPicks++
+		fmt.Printf("%s  picks=%d\n", d, len(list))
+		fmt.Printf("  %-10s %8s %8s %7s  %-6s %s\n", "CODE", "CLOSE", "CHG%", "VOL", "PLATE", "REASONS")
+		for _, p := range list {
+			fmt.Printf("  %-10s %8.2f %+7.2f%% %6.2fx  %-6s %s\n", p.Code, p.Close, p.PctChg, p.VolRatio, p.Plate, p.Reasons)
 		}
-		if len(dayVoid) > 0 {
-			fmt.Printf("  作废 (一字, void) %s\n", d)
-			for _, p := range dayVoid {
-				fmt.Printf("  %-10s %9.3f %+7.2f%% %6.2fx  %-6s %s\n", p.Code, p.Close, p.PctChg, p.VolRatio, p.Plate, p.Reasons)
-			}
-			void += len(dayVoid)
-		}
-		fmt.Println()
 	}
 
 	f, err := os.Create(outPath)
@@ -173,18 +160,34 @@ func run(dataDir, date, from, to string, withA bool, outPath string, stats bool)
 		return err
 	}
 
+	if showEx && len(res.Excluded) > 0 {
+		fmt.Println()
+		fmt.Printf("--- excluded 一字 bars (branch B signals a one-word limit-up ate; not in the CSV) ---\n")
+		fmt.Printf("  %-10s %-10s %8s  %-5s %s\n", "DATE", "CODE", "CHG%", "PLATE", "KIND")
+		for _, e := range res.Excluded {
+			kind := "soft"
+			if e.Hard {
+				kind = "hard"
+			}
+			fmt.Printf("  %-10s %-10s %+7.2f%%  %-5s %s\n", e.Date, e.Code, e.PctChg, e.Plate, kind)
+		}
+	}
+
+	mainN, gemN := screener.Counts(picks)
+	fmt.Println()
 	fmt.Printf("--- summary ---\n")
-	fmt.Printf("range=%s..%s trading_days=%d days_with_picks=%d picks=%d void=%d csv_rows=%d\n",
-		orDash(from), orDash(to), len(days), daysWithPicks, live, void, len(picks))
+	fmt.Printf("入选 %d 条 / 有入选的日子 %d / 主板 %d / 双创 %d\n", len(picks), daysWithPicks, mainN, gemN)
+	fmt.Printf("yiziban_excluded=%d   (would-be picks blocked: %d hard + %d soft)\n",
+		len(res.Excluded), res.YizibanHard, res.YizibanSoft)
+	fmt.Printf("yiziban_market=%d     (all one-word bars in range: %d at/above threshold, %d below)\n",
+		res.YizibanMarket, res.YizibanMarketAbove, res.YizibanMarketBelow)
+	if n := len(picks) + len(res.Excluded); n > 0 {
+		fmt.Printf("signals=%d (picks %d + one-word blocked %d), exclusion rate %.2f%%\n",
+			n, len(picks), len(res.Excluded), 100*float64(len(res.Excluded))/float64(n))
+	}
+	fmt.Printf("range=%s..%s trading_days=%d csv_rows=%d\n", from, to, len(days), len(picks))
 	fmt.Printf("csv=%s\n", outPath)
 	return nil
-}
-
-func orDash(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
 }
 
 func printLoadReport(rep screener.LoadReport) {

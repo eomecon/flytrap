@@ -4,35 +4,52 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"strings"
 
 	"github.com/eomecon/flytrap/indicator"
 	"github.com/eomecon/flytrap/market"
 )
 
-// Trigger constants. These are ported from gobt/main.go and must not be tuned
-// here: oneWordPx is the 一字 range threshold, and the B trigger guards bars at
-// index 21 or later.
+// Trigger constants, ported from the reference implementation (gobt) and kept
+// verbatim: oneWordPx is the 一字 range threshold, minBIndex is the first bar
+// branch B may fire on, minCIndex / peakLookback define the C drawdown peak.
 const (
-	oneWordPx  = 0.005
-	defaultVol = 2.0
-	minBIndex  = 21
+	oneWordPx    = 0.005
+	DefaultVolK  = 2.0
+	minBIndex    = 21
+	minCIndex    = 60
+	ddLo         = -0.20
+	ddHi         = -0.05
+	peakLookback = 60 // peak = max(High[t-59..t]), today included
 )
 
-// Config is the screening configuration. Zero value is not usable: call
-// DefaultConfig and adjust.
+// Config is one screening run.
 type Config struct {
-	// VolK is the volume-ratio threshold of the B trigger (reference: 2.0).
+	// VolK is the volume-ratio threshold of branch B (-volk, default 2.0).
 	VolK float64
-	// WithA additionally requires the A trend filter on top of B.
+	// WithA additionally requires the A trend filter on every hit (-with-a).
 	WithA bool
+	// WithC adds branch C (pullback stabilisation) to the pick set (-with-c).
+	WithC bool
+	// From / To bound the output, inclusive; empty means open. Bars outside the
+	// window still feed the indicators.
+	From string
+	To   string
 }
 
-// DefaultConfig returns the reference parameters (volk = 2.0, A off).
-func DefaultConfig() Config { return Config{VolK: defaultVol} }
+// DefaultConfig returns the reference parameters: VolK 2.0, branch B only.
+func DefaultConfig() Config { return Config{VolK: DefaultVolK} }
 
-// Pick is one screened row. Void rows (一字) are kept with IsYiziban set so the
-// CSV keeps a full audit trail while the terminal list shows only live picks.
+func (c Config) inRange(date string) bool {
+	if c.From != "" && date < c.From {
+		return false
+	}
+	if c.To != "" && date > c.To {
+		return false
+	}
+	return true
+}
+
+// Pick is one screened row, mirroring the reference's CSV contract.
 type Pick struct {
 	Date      string
 	Code      string
@@ -46,17 +63,48 @@ type Pick struct {
 	Reasons   string
 }
 
-// seriesIndicators holds the per-bar series the trigger needs. ma5/ma20 come
-// from the indicator package; ret/maxC20/volRat are the reference's own
-// arithmetic on the bars (see derive() in gobt/main.go).
+// Excluded is a 一字 bar that branch B would have picked but for the one-word
+// rule. It is reported on the terminal only — never written to picks.csv.
+type Excluded struct {
+	Date   string
+	Code   string
+	PctChg float64
+	Plate  string
+	Hard   bool // true when High == Low, false for a sub-0.5% range
+}
+
+// Result is the outcome of a run: the pick list plus the 一字 bars branch B
+// dropped, so the exclusion stays visible without polluting the CSV.
+type Result struct {
+	Picks []Pick
+	// Excluded lists B candidates suppressed by the 一字 rule, in the same
+	// order as the pick list (date, then raw volume ratio descending).
+	Excluded []Excluded
+	// YizibanHard counts exclusions with High == Low.
+	YizibanHard int
+	// YizibanSoft counts exclusions with a sub-0.5% range but High != Low.
+	YizibanSoft int
+	// YizibanMarket counts every 一字 bar in range (a market statistic, not an
+	// exclusion): YizibanMarketAbove reached the board gain threshold,
+	// YizibanMarketBelow did not and would have failed the gain gate anyway.
+	YizibanMarket      int
+	YizibanMarketAbove int
+	YizibanMarketBelow int
+}
+
+// seriesIndicators holds the per-bar series the triggers need. Every indicator
+// comes from flytrap's indicator package; only the plain price relations
+// (ret / maxC20 / volRat / dd) are computed here, exactly as the reference does.
 type seriesIndicators struct {
-	ma5     []float64
-	ma20    []float64
-	ret     []float64
-	maxC20  []float64
-	volRat  []float64
-	closes  []float64
-	candles []market.Candle
+	ma5    []float64
+	ma20   []float64
+	hist   []float64
+	rsi    []float64
+	obv    []float64
+	ret    []float64
+	maxC20 []float64
+	volRat []float64
+	dd     []float64
 }
 
 func newIndicators(bars []Bar) *seriesIndicators {
@@ -66,18 +114,19 @@ func newIndicators(bars []Bar) *seriesIndicators {
 		candles[i] = market.Candle{Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume}
 	}
 	closes := market.Closes(candles)
-	// Indicators come from flytrap's own package; nothing is reimplemented here.
 	ind := &seriesIndicators{
-		ma5:     indicator.SMA(closes, 5),
-		ma20:    indicator.SMA(closes, 20),
-		closes:  closes,
-		candles: candles,
+		ma5:  indicator.SMA(closes, 5),
+		ma20: indicator.SMA(closes, 20),
+		hist: indicator.MACD(closes, 12, 26, 9).HIST,
+		rsi:  indicator.RSI(closes, 14),
+		obv:  indicator.OBV(candles),
 	}
 	ind.ret = make([]float64, n)
 	ind.maxC20 = make([]float64, n)
 	ind.volRat = make([]float64, n)
+	ind.dd = make([]float64, n)
 	for i := 0; i < n; i++ {
-		ind.ret[i], ind.maxC20[i], ind.volRat[i] = math.NaN(), math.NaN(), math.NaN()
+		ind.ret[i], ind.maxC20[i], ind.volRat[i], ind.dd[i] = math.NaN(), math.NaN(), math.NaN(), math.NaN()
 	}
 	// ret[t] = Close[t]/Close[t-1] - 1
 	for i := 1; i < n; i++ {
@@ -92,6 +141,17 @@ func newIndicators(bars []Bar) *seriesIndicators {
 			mx = math.Max(mx, bars[j].Close)
 		}
 		ind.maxC20[i] = mx
+	}
+	// dd[t] = Close[t]/max(High[t-59..t]) - 1 — the 60-bar highest HIGH, today
+	// included (not a close-based peak from the breakout bar).
+	for i := minCIndex - 1; i < n; i++ {
+		mx := math.Inf(-1)
+		for j := i - (peakLookback - 1); j <= i; j++ {
+			mx = math.Max(mx, bars[j].High)
+		}
+		if bars[i].Close > 0 {
+			ind.dd[i] = bars[i].Close/mx - 1
+		}
 	}
 	// volRat[t] = Volume[t] / mean(Volume[t-5..t-1]) — the 5 prior bars, the
 	// current bar excluded. Summed directly (not via a rolling SMA) so the value
@@ -108,8 +168,8 @@ func newIndicators(bars []Bar) *seriesIndicators {
 	return ind
 }
 
-// aFilter ports the A trend filter of gobt/main.go:436-441.
-func aFilter(ind *seriesIndicators, i int) bool {
+// aOK ports the A trend filter of the reference (gobt aOK).
+func aOK(ind *seriesIndicators, i int) bool {
 	if i < 3 || math.IsNaN(ind.ma5[i]) || math.IsNaN(ind.ma20[i]) || math.IsNaN(ind.ma20[i-1]) {
 		return false
 	}
@@ -120,75 +180,197 @@ func aFilter(ind *seriesIndicators, i int) bool {
 		ind.ma20[i] >= ind.ma20[i-1]
 }
 
-// ScreenSeries evaluates one code over all of its bars and returns every B
-// trigger it fires, including 一字 rows (flagged, not counted as live picks).
-func ScreenSeries(s *Series, cfg Config) []Pick {
+// cOK ports branch C of the reference (gobt cOK): a 5-20% pullback off the
+// 60-bar high on a bullish candle, with at least two of three confirmations.
+// It reports whether C fired, the drawdown, and how many confirmations agreed.
+func cOK(ind *seriesIndicators, bars []Bar, i int) (ok bool, dd float64, cnt int) {
+	if i < minCIndex || math.IsNaN(ind.dd[i]) {
+		return false, math.NaN(), 0
+	}
+	r := bars[i]
+	if ind.dd[i] < ddLo || ind.dd[i] > ddHi || r.Close <= r.Open {
+		return false, math.NaN(), 0
+	}
+	// One comparison per confirmation, as in the reference: a single rising HIST.
+	if !math.IsNaN(ind.hist[i]) && !math.IsNaN(ind.hist[i-1]) && ind.hist[i] > ind.hist[i-1] {
+		cnt++
+	}
+	if !math.IsNaN(ind.rsi[i]) && !math.IsNaN(ind.rsi[i-1]) && ind.rsi[i] > ind.rsi[i-1] {
+		cnt++
+	}
+	if i >= 20 {
+		mx := math.Inf(-1)
+		for j := i - 20; j < i; j++ {
+			mx = math.Max(mx, ind.obv[j])
+		}
+		if ind.obv[i] > mx {
+			cnt++
+		}
+	}
+	return cnt >= 2, ind.dd[i], cnt
+}
+
+// ScreenSeries evaluates one code over all of its bars.
+func ScreenSeries(s *Series, cfg Config) Result {
 	if s == nil || s.Board == "" || len(s.Bars) < MinBars {
-		return nil
+		return Result{}
 	}
 	bars := s.Bars
 	ind := newIndicators(bars)
-	var out []Pick
+	var res Result
 	for i := minBIndex; i < len(bars); i++ {
-		if math.IsNaN(ind.volRat[i]) || math.IsNaN(ind.ret[i]) || math.IsNaN(ind.maxC20[i]) {
+		r := bars[i]
+		if !cfg.inRange(r.Date) {
 			continue
 		}
-		b := bars[i]
-		oneWord := b.High == b.Low || (b.High-b.Low)/bars[i-1].Close < oneWordPx
-		live := ind.volRat[i] >= cfg.VolK && ind.ret[i] >= s.Gain && b.Close > ind.maxC20[i]
-		if live && cfg.WithA {
-			live = aFilter(ind, i)
-		}
-		if !live {
+		prev := bars[i-1].Close
+		if prev <= 0 {
 			continue
 		}
-		out = append(out, Pick{
-			Date:      b.Date,
+		ret := r.Close/prev - 1
+		oneWord := r.High == r.Low || (r.High-r.Low)/prev < oneWordPx
+		if oneWord {
+			// Market statistic: every one-word bar in range, split by whether it
+			// reached the board gain threshold. Bars below it could never be picks.
+			res.YizibanMarket++
+			if ret >= s.Gain {
+				res.YizibanMarketAbove++
+			} else {
+				res.YizibanMarketBelow++
+			}
+		}
+
+		// Branch B (default): volume surge + board gain + 20-day breakout.
+		b := false
+		if !math.IsNaN(ind.volRat[i]) && !math.IsNaN(ind.maxC20[i]) {
+			b = ind.volRat[i] >= cfg.VolK && ret >= s.Gain && r.Close > ind.maxC20[i]
+			if b && oneWord {
+				// A 一字 bar is never listed. It is counted and kept aside so the
+				// console can report how many signals the limit-up ate.
+				b = false
+				hard := r.High == r.Low
+				if hard {
+					res.YizibanHard++
+				} else {
+					res.YizibanSoft++
+				}
+				res.Excluded = append(res.Excluded, Excluded{
+					Date: r.Date, Code: s.Code, PctChg: ret * 100, Plate: s.Board, Hard: hard,
+				})
+			}
+		}
+
+		// Branch C (opt-in): pullback off the 60-bar high, stabilising.
+		var c bool
+		var cdd float64
+		var cCnt int
+		if cfg.WithC {
+			c, cdd, cCnt = cOK(ind, bars, i)
+		}
+
+		var hit bool
+		var reasons string
+		switch {
+		case b:
+			// A bar matching both B and C is classified as B (one row per bar).
+			hit = true
+			reasons = fmt.Sprintf("vol%.2fx; chg%+.2f%%; newhigh20; %s", ind.volRat[i], ret*100, s.Board)
+		case cfg.WithC && c:
+			hit = true
+			reasons = fmt.Sprintf("dd%+.1f%%; yangxian; confirm%d/3; %s", cdd*100, cCnt, s.Board)
+		}
+		if !hit {
+			continue
+		}
+		if cfg.WithA {
+			if !aOK(ind, i) {
+				continue
+			}
+			reasons += "; A-ma5>ma20+slope"
+		}
+		res.Picks = append(res.Picks, Pick{
+			Date:      r.Date,
 			Code:      s.Code,
-			Close:     b.Close,
-			PctChg:    ind.ret[i] * 100,
+			Close:     r.Close,
+			PctChg:    ret * 100,
 			VolRatio:  ind.volRat[i],
-			IsNewHigh: true, // the trigger requires Close > max(Close[t-20..t-1])
+			IsNewHigh: !math.IsNaN(ind.maxC20[i]) && r.Close > ind.maxC20[i],
 			Plate:     s.Board,
 			LimitPct:  s.Gain * 100,
 			IsYiziban: oneWord,
-			Reasons:   reasons(s.Board, ind.volRat[i], ind.ret[i], cfg.WithA),
+			Reasons:   reasons,
 		})
 	}
-	return out
+	return res
 }
 
-// reasons renders the stable token set, e.g.
-// "vol2.31x; chg+9.98%; newhigh20; main".
-func reasons(board string, volRatio, ret float64, withA bool) string {
-	toks := []string{
-		fmt.Sprintf("vol%.2fx", volRatio),
-		fmt.Sprintf("chg%+.2f%%", ret*100),
-		"newhigh20",
-	}
-	if withA {
-		toks = append(toks, "a:sma")
-	}
-	toks = append(toks, board)
-	return strings.Join(toks, "; ")
-}
-
-// ScreenAll screens every series and returns the picks sorted by (date, code).
-func ScreenAll(series []*Series, cfg Config) []Pick {
-	var out []Pick
+// ScreenAll screens every series and returns the merged result, ordered by
+// date, then raw volume ratio descending, then code ascending.
+func ScreenAll(series []*Series, cfg Config) Result {
+	var out Result
 	for _, s := range series {
-		out = append(out, ScreenSeries(s, cfg)...)
+		r := ScreenSeries(s, cfg)
+		out.Picks = append(out.Picks, r.Picks...)
+		out.Excluded = append(out.Excluded, r.Excluded...)
+		out.YizibanHard += r.YizibanHard
+		out.YizibanSoft += r.YizibanSoft
+		out.YizibanMarket += r.YizibanMarket
+		out.YizibanMarketAbove += r.YizibanMarketAbove
+		out.YizibanMarketBelow += r.YizibanMarketBelow
 	}
-	SortPicks(out)
+	out.Picks = Finalize(out.Picks)
+	sort.SliceStable(out.Excluded, func(i, j int) bool {
+		if out.Excluded[i].Date != out.Excluded[j].Date {
+			return out.Excluded[i].Date < out.Excluded[j].Date
+		}
+		return out.Excluded[i].Code < out.Excluded[j].Code
+	})
 	return out
 }
 
-// SortPicks orders picks deterministically: date, then code.
-func SortPicks(p []Pick) {
-	sort.SliceStable(p, func(i, j int) bool {
-		if p[i].Date != p[j].Date {
-			return p[i].Date < p[j].Date
+// Finalize orders picks the way the contract requires — date ascending, raw
+// (unrounded) volume ratio descending, code ascending — and drops duplicate
+// (date, code) rows so the key stays unique.
+func Finalize(picks []Pick) []Pick {
+	sort.SliceStable(picks, func(i, j int) bool {
+		if picks[i].Date != picks[j].Date {
+			return picks[i].Date < picks[j].Date
 		}
-		return p[i].Code < p[j].Code
+		if picks[i].VolRatio != picks[j].VolRatio {
+			return picks[i].VolRatio > picks[j].VolRatio
+		}
+		return picks[i].Code < picks[j].Code
 	})
+	out := picks[:0]
+	for i, p := range picks {
+		if i > 0 && p.Date == picks[i-1].Date && p.Code == picks[i-1].Code {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// Counts returns the per-plate totals of a pick list.
+func Counts(picks []Pick) (main, gem int) {
+	for _, p := range picks {
+		switch p.Plate {
+		case BoardMain:
+			main++
+		case BoardGem:
+			gem++
+		}
+	}
+	return main, gem
+}
+
+// Days returns the distinct dates in a pick list, ascending.
+func Days(picks []Pick) []string {
+	var days []string
+	for i, p := range picks {
+		if i == 0 || p.Date != picks[i-1].Date {
+			days = append(days, p.Date)
+		}
+	}
+	return days
 }

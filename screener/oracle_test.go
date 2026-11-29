@@ -1,11 +1,12 @@
 package screener
 
-// Tests in this file read the sample market data that lives outside the repo.
-// They are skipped when the data is absent so `go test ./...` stays green on a
-// machine without it. Point FLYTRAP_DATA_DIR / FLYTRAP_EVENTS_CSV elsewhere to
-// run them against another snapshot.
+// Tests in this file compare the package against the reference implementation.
+// The golden CSVs in testdata/ are committed; the market data is not, so the
+// data-driven tests skip when it is absent and `go test ./...` stays green
+// anywhere. Point FLYTRAP_DATA_DIR elsewhere to run them on another snapshot.
 
 import (
+	"bytes"
 	"encoding/csv"
 	"math"
 	"os"
@@ -31,15 +32,122 @@ func dataDir(t *testing.T) string {
 	return dir
 }
 
+// screenFullRange screens the whole snapshot the way the golden files were made.
+func screenFullRange(t *testing.T, from, to string, cfg Config) Result {
+	t.Helper()
+	series, _, err := LoadDir(dataDir(t))
+	if err != nil {
+		t.Fatalf("LoadDir: %v", err)
+	}
+	cfg.From, cfg.To = from, to
+	return ScreenAll(series, cfg)
+}
+
+// TestGoldenFullRange is the acceptance test: the full-range pick list must be
+// byte-identical to the reference implementation's own output.
+func TestGoldenFullRange(t *testing.T) {
+	got := screenFullRange(t, "2024-03-11", "2026-11-27", DefaultConfig())
+	readGolden(t, "gobt_full_20240311_20261127.csv")
+	var buf bytes.Buffer
+	if err := WriteCSV(&buf, got.Picks); err != nil {
+		t.Fatalf("WriteCSV: %v", err)
+	}
+	golden, err := os.ReadFile(filepath.Join("testdata", "gobt_full_20240311_20261127.csv"))
+	if err != nil {
+		t.Fatalf("read golden: %v", err)
+	}
+	if !bytes.Equal(buf.Bytes(), golden) {
+		t.Fatalf("full-range output differs from the golden: got %d rows, golden %d rows (first diff at byte %d)",
+			len(got.Picks), countLines(golden)-1, firstDiff(buf.Bytes(), golden))
+	}
+	mainN, gemN := Counts(got.Picks)
+	if len(got.Picks) != 1510 || mainN != 1075 || gemN != 435 {
+		t.Fatalf("counts = %d (main %d / gem %d), want 1510 (1075 / 435)", len(got.Picks), mainN, gemN)
+	}
+	for _, p := range got.Picks {
+		if p.IsYiziban {
+			t.Fatalf("default list must never carry is_yiziban=1: %s %s", p.Date, p.Code)
+		}
+	}
+}
+
+// TestGoldenSingleDay pins the single-day output for 2024-09-30.
+func TestGoldenSingleDay(t *testing.T) {
+	got := screenFullRange(t, "2024-09-30", "2024-09-30", DefaultConfig())
+	readGolden(t, "gobt_day_20240930.csv")
+	var buf bytes.Buffer
+	if err := WriteCSV(&buf, got.Picks); err != nil {
+		t.Fatalf("WriteCSV: %v", err)
+	}
+	golden, err := os.ReadFile(filepath.Join("testdata", "gobt_day_20240930.csv"))
+	if err != nil {
+		t.Fatalf("read golden: %v", err)
+	}
+	if !bytes.Equal(buf.Bytes(), golden) {
+		t.Fatalf("single-day output differs from the golden: got %d rows, want %d",
+			len(got.Picks), countLines(golden)-1)
+	}
+	mainN, gemN := Counts(got.Picks)
+	if len(got.Picks) != 103 || mainN != 71 || gemN != 32 {
+		t.Fatalf("counts = %d (main %d / gem %d), want 103 (71 / 32)", len(got.Picks), mainN, gemN)
+	}
+}
+
+// TestGoldenSplitAccountsForEveryRow checks the three-part acceptance: the 1,510
+// picks are the 1,447 backtest events plus the head/tail rows the backtest's
+// evaluation window never reached.
+func TestGoldenSplitAccountsForEveryRow(t *testing.T) {
+	rows := readGolden(t, "gobt_full_20240311_20261127.csv")
+	const oracleLo, oracleHi = "2024-06-11", "2026-10-26"
+	head, inSpan, tail := 0, 0, 0
+	for _, r := range rows {
+		switch {
+		case r[0] < oracleLo:
+			head++
+		case r[0] > oracleHi:
+			tail++
+		default:
+			inSpan++
+		}
+	}
+	t.Logf("golden rows: %d = head(<%s) %d + in-span %d + tail(>%s) %d", len(rows), oracleLo, head, inSpan, oracleHi, tail)
+	if head+inSpan+tail != len(rows) || inSpan != 1447 || len(rows) != 1510 {
+		t.Fatalf("split = %d + %d + %d, want head 41 + in-span 1447 + tail 22 = 1510", head, inSpan, tail)
+	}
+}
+
+// TestYizibanCounters pins both 一字 denominators on the real data: 20 would-be
+// picks blocked (19 hard + 1 soft) and 704 market-wide one-word bars (384 at or
+// above the board threshold, 320 below it).
+func TestYizibanCounters(t *testing.T) {
+	res := screenFullRange(t, "2024-03-11", "2026-11-27", DefaultConfig())
+	t.Logf("yiziban_excluded=%d (hard %d / soft %d) yiziban_market=%d (above %d / below %d) picks=%d",
+		len(res.Excluded), res.YizibanHard, res.YizibanSoft,
+		res.YizibanMarket, res.YizibanMarketAbove, res.YizibanMarketBelow, len(res.Picks))
+	if res.YizibanHard != 19 || res.YizibanSoft != 1 || len(res.Excluded) != 20 {
+		t.Fatalf("excluded counters = %d/%d (%d rows), want 19/1 (20 rows)",
+			res.YizibanHard, res.YizibanSoft, len(res.Excluded))
+	}
+	if res.YizibanMarket != 704 || res.YizibanMarketAbove != 384 || res.YizibanMarketBelow != 320 {
+		t.Fatalf("market counters = %d (%d above / %d below), want 704 (384 / 320)",
+			res.YizibanMarket, res.YizibanMarketAbove, res.YizibanMarketBelow)
+	}
+	for _, e := range res.Excluded {
+		if e.Date == "" || e.Code == "" {
+			t.Fatalf("excluded row missing identity: %+v", e)
+		}
+	}
+}
+
 // TestSMAMatchesNaiveRecurrence proves indicator.SMA produces the same numbers
 // as a from-scratch rolling mean on real bars, and reports the exact max
 // absolute difference instead of assuming it is zero.
 //
 // indicator.SMA maintains a running sum (sum += values[i] - values[i-period]),
 // while the check below re-adds each window from scratch. The two therefore
-// differ by float rounding only; the test pins that bound and additionally
-// proves the rounding never changes an A-filter decision, which is the only
-// place the two series are compared.
+// differ by float rounding only; the test pins that bound and logs how many
+// A-filter decisions that rounding could flip, which is why the library output
+// is kept rather than a local reimplementation.
 func TestSMAMatchesNaiveRecurrence(t *testing.T) {
 	dir := dataDir(t)
 	files, err := filepath.Glob(filepath.Join(dir, "*.csv"))
@@ -78,11 +186,10 @@ func TestSMAMatchesNaiveRecurrence(t *testing.T) {
 				}
 			}
 		}
-		// The A filter is the only consumer of these series: compare decisions.
 		lib := &seriesIndicators{ma5: lib5, ma20: lib20}
 		nv := &seriesIndicators{ma5: naive5, ma20: naive20}
 		for i := 3; i < len(closes); i++ {
-			if aFilter(lib, i) != aFilter(nv, i) {
+			if aOK(lib, i) != aOK(nv, i) {
 				aDiff++
 			}
 		}
@@ -93,18 +200,9 @@ func TestSMAMatchesNaiveRecurrence(t *testing.T) {
 	}
 	t.Logf("checked %d files: max|SMA5 diff|=%g max|SMA20 diff|=%g a-filter disagreements=%d",
 		checked, max5, max20, aDiff)
-	// 1e-9 is far below a price tick (0.001) yet well above observed rounding.
 	const tol = 1e-9
 	if max5 > tol || max20 > tol {
 		t.Errorf("indicator.SMA differs from the naive rolling mean beyond %g: SMA5 %g, SMA20 %g", tol, max5, max20)
-	}
-	// aDiff is evidence, not a failure: the reference implementation calls
-	// indicator.SMA itself, so the library series is authoritative. The count
-	// shows that a hand-rolled SMA would NOT be a bit-identical substitute — its
-	// last-bit differences sit on the knife edge of ma5 > ma20 and flip A-filter
-	// decisions. That is exactly why this package must not compute SMA itself.
-	if aDiff > 0 {
-		t.Logf("note: a naive SMA substitutes would flip %d A-filter decisions on this data; library SMA is kept", aDiff)
 	}
 }
 
@@ -162,128 +260,46 @@ func naiveSMA(values []float64, period int) []float64 {
 	return out
 }
 
-type oracleEvent struct {
-	Code, SignalDate string
-	Voided           bool
-}
-
-func readOracle(t *testing.T, path string) []oracleEvent {
+// readGolden parses a golden CSV into rows (header dropped) and skips the test
+// when the file is missing.
+func readGolden(t *testing.T, name string) [][]string {
 	t.Helper()
-	f, err := os.Open(path)
+	f, err := os.Open(filepath.Join("testdata", name))
 	if err != nil {
-		t.Fatalf("open %s: %v", path, err)
+		t.Skipf("golden %s not available: %v", name, err)
 	}
 	defer f.Close()
 	recs, err := csv.NewReader(f).ReadAll()
 	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
+		t.Fatalf("read %s: %v", name, err)
 	}
-	var out []oracleEvent
-	for i, r := range recs {
-		if i == 0 || len(r) < 8 {
-			continue
-		}
-		out = append(out, oracleEvent{Code: r[0], SignalDate: r[1], Voided: r[7] == "Y"})
+	if len(recs) < 1 {
+		t.Fatalf("%s is empty", name)
 	}
-	return out
+	return recs[1:]
 }
 
-// TestReconcileAgainstOracle compares the full-range live pick set against the
-// reference event list. The oracle only covers the reference backtest window, so
-// the comparison is restricted to the oracle's own date span; picks outside it
-// are counted and reported rather than silently dropped.
-func TestReconcileAgainstOracle(t *testing.T) {
-	path := os.Getenv("FLYTRAP_EVENTS_CSV")
-	if path == "" {
-		path = "/data/home/kube/.orca/bots/spider/bench/flytrap-v3/gobt/events_b_all.csv"
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Skipf("oracle not available at %s: %v", path, err)
-	}
-	oracle := readOracle(t, path)
-	if len(oracle) == 0 {
-		t.Skip("oracle is empty")
-	}
-	lo, hi := oracle[0].SignalDate, oracle[0].SignalDate
-	for _, e := range oracle {
-		if e.SignalDate < lo {
-			lo = e.SignalDate
-		}
-		if e.SignalDate > hi {
-			hi = e.SignalDate
-		}
-	}
-
-	series, _, err := LoadDir(dataDir(t))
-	if err != nil {
-		t.Fatalf("LoadDir: %v", err)
-	}
-	mine := ScreenAll(series, DefaultConfig())
-
-	got := map[[2]string]bool{}
-	voided := map[[2]string]bool{}
-	outside := 0
-	for _, p := range mine {
-		if p.Date < lo || p.Date > hi {
-			outside++
-			continue
-		}
-		key := [2]string{p.Code, p.Date}
-		if p.IsYiziban {
-			voided[key] = true
-		} else {
-			got[key] = true
-		}
-	}
-	want := map[[2]string]bool{}
-	for _, e := range oracle {
-		want[[2]string{e.Code, e.SignalDate}] = true
-	}
-
-	var missing, extra [][2]string
-	for k := range want {
-		if !got[k] {
-			missing = append(missing, k)
-		}
-	}
-	for k := range got {
-		if !want[k] {
-			extra = append(extra, k)
-		}
-	}
-	sortSlices(missing)
-	sortSlices(extra)
-	t.Logf("oracle=%d (voided=%d) mine_in_window=%d outside_window=%d yiziban_in_window=%d",
-		len(want), countVoided(oracle), len(got), outside, len(voided))
-	if len(missing) > 0 || len(extra) > 0 {
-		t.Fatalf("missing=%d %v extra=%d %v", len(missing), head(missing, 5), len(extra), head(extra, 5))
-	}
-}
-
-func countVoided(evs []oracleEvent) int {
+func countLines(b []byte) int {
 	n := 0
-	for _, e := range evs {
-		if e.Voided {
+	for _, c := range b {
+		if c == '\n' {
 			n++
 		}
 	}
 	return n
 }
 
-func sortSlices(s [][2]string) {
-	sort.Slice(s, func(i, j int) bool {
-		if s[i][1] != s[j][1] {
-			return s[i][1] < s[j][1]
-		}
-		return s[i][0] < s[j][0]
-	})
-}
-
-func head(s [][2]string, n int) [][2]string {
-	if len(s) < n {
-		return s
+func firstDiff(a, b []byte) int {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
 	}
-	return s[:n]
+	for i := 0; i < n; i++ {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+	return n
 }
 
 func minInt(a, b int) int {

@@ -24,7 +24,7 @@ func WriteCSV(w io.Writer, picks []Pick) error {
 		if err := cw.Write([]string{
 			p.Date,
 			p.Code,
-			strconv.FormatFloat(p.Close, 'f', 3, 64),
+			strconv.FormatFloat(p.Close, 'f', 2, 64),
 			strconv.FormatFloat(p.PctChg, 'f', 2, 64),
 			strconv.FormatFloat(p.VolRatio, 'f', 2, 64),
 			b2s(p.IsNewHigh),

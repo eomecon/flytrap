@@ -58,18 +58,18 @@ func TestExclusionReason(t *testing.T) {
 // on main (9.5%) and not a pick on gem (19%).
 func TestGemThresholdIsNineteen(t *testing.T) {
 	const gain = 0.10
-	mainPicks := ScreenSeries(mkSeries("sz002535", surgeSeries(10.0, 10.0*(1+gain), 2.5)), DefaultConfig())
+	mainPicks := picksOf(mkSeries("sz002535", surgeSeries(10.0, 10.0*(1+gain), 2.5)), DefaultConfig())
 	if len(mainPicks) != 1 {
 		t.Fatalf("main +10%%: got %d picks, want 1", len(mainPicks))
 	}
 	if mainPicks[0].LimitPct != 9.5 {
 		t.Errorf("main limit_pct = %v, want 9.5", mainPicks[0].LimitPct)
 	}
-	if got := ScreenSeries(mkSeries("sz300413", surgeSeries(10.0, 10.0*(1+gain), 2.5)), DefaultConfig()); len(got) != 0 {
+	if got := picksOf(mkSeries("sz300413", surgeSeries(10.0, 10.0*(1+gain), 2.5)), DefaultConfig()); len(got) != 0 {
 		t.Fatalf("gem +10%%: got %d picks, want 0 (19%% threshold)", len(got))
 	}
 
-	gemPicks := ScreenSeries(mkSeries("sz300413", surgeSeries(10.0, 10.0*1.195, 2.5)), DefaultConfig())
+	gemPicks := picksOf(mkSeries("sz300413", surgeSeries(10.0, 10.0*1.195, 2.5)), DefaultConfig())
 	if len(gemPicks) != 1 {
 		t.Fatalf("gem +19.5%%: got %d picks, want 1", len(gemPicks))
 	}
@@ -80,7 +80,7 @@ func TestGemThresholdIsNineteen(t *testing.T) {
 		t.Errorf("plate = %q, want %q", gemPicks[0].Plate, BoardGem)
 	}
 	// A +20% bar clears the gem threshold as well.
-	if got := ScreenSeries(mkSeries("sh688293", surgeSeries(10.0, 12.0, 2.5)), DefaultConfig()); len(got) != 1 {
+	if got := picksOf(mkSeries("sh688293", surgeSeries(10.0, 12.0, 2.5)), DefaultConfig()); len(got) != 1 {
 		t.Fatalf("688 +20%%: got %d picks, want 1", len(got))
 	}
 }

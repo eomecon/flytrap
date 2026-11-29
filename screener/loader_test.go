@@ -141,7 +141,7 @@ func TestCSVRoundTrip(t *testing.T) {
 	if lines[0] != CSVHeader {
 		t.Errorf("header = %q, want %q", lines[0], CSVHeader)
 	}
-	if got, want := lines[1], "2026-10-26,sz002535,3.330,9.90,3.02,1,main,9.5,0,vol3.02x; chg+9.90%; newhigh20; main"; got != want {
+	if got, want := lines[1], "2026-10-26,sz002535,3.33,9.90,3.02,1,main,9.5,0,vol3.02x; chg+9.90%; newhigh20; main"; got != want {
 		t.Errorf("row = %q, want %q", got, want)
 	}
 	back, err := ReadPicks(strings.NewReader(b.String()))
