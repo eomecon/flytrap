@@ -10,6 +10,8 @@ A technical indicator and multi-indicator resonance library written in [XGo](htt
 market/     Candle types and series extraction
 indicator/  EMA, MACD, KDJ, BOLL, ATR, RSI, OBV, SAR
 resonance/  Weighted multi-indicator resonance
+screener/   Daily pick screening (volume surge + 20-day breakout)
+cmd/        Command-line tools (cmd/screener)
 examples/   Runnable example
 ```
 
@@ -151,6 +153,198 @@ r, ok := resonance.Latest(candles, cfg)
 ```
 
 Passing `resonance.Config{}` is equivalent to the default configuration. For partial overrides, copy the default config rather than relying on zero-value semantics.
+
+## Daily screener (`cmd/screener`)
+
+`cmd/screener` answers one question per trading day: **which names were picked, and why**. It is a screening tool, not a backtest — it reports no returns, no win rates and no trading simulation.
+
+> **Branches: B (放量突破) is the default; C (大涨后回踩企稳) is opt-in with `-with-c`; A (均线拐头) is opt-in with `-with-a`.**
+> 默认 B；`-with-c` 转为 B ∨ C；`-with-a` 为 A ∧ B（与 `-with-c` 同开即 A ∧ (B ∨ C)）。
+
+The conditions are a **port of the reference implementation** (`gobt/picks.go` + `gobt/main.go`), not re-derived from prose. With default flags the output is byte-identical to the reference's own `picks_all_B.csv` (1,510 rows), and the same holds for `-with-a`, `-with-c`, both together, and both single-day goldens.
+
+### Usage
+
+```sh
+go run ./cmd/screener -data <dir> -date 2026-10-26                          # one day
+go run ./cmd/screener -data <dir> -from 2026-09-01 -to 2026-10-26           # a range
+go run ./cmd/screener -data <dir> -from 2024-03-11 -to 2026-11-27 -with-c   # full history, B ∨ C
+go run ./cmd/screener -data <dir>                                           # only the last trading day
+```
+
+**Always pass a window explicitly.** With neither `-date` nor `-from`/`-to` the tool screens **only the last trading day** of the data — that is the documented default (contract §1), not a bug, but a bare invocation prints one or two rows and looks broken to a first-time user. Use `-from`/`-to` to see a real list.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `-data` | — (required) | directory of per-code CSV files; the file name minus `.csv` is the code |
+| `-date` | — | a single day, `YYYY-MM-DD`; cannot be combined with `-from`/`-to` |
+| `-from` | — | range start, inclusive |
+| `-to` | — | range end, inclusive; `-from` alone means "to the end of the data" |
+| `-volk` | `2.0` | volume-ratio threshold of branch B |
+| `-with-a` | `false` | require the A trend filter: A ∧ B, or A ∧ (B ∨ C) with `-with-c` |
+| `-with-c` | `false` | add branch C: B ∨ C |
+| `-show-excluded` | `false` | list the 一字 bars branch B dropped (terminal only, never in the CSV) |
+| `-out` | `picks.csv` | output CSV path |
+| `-stats` | `false` | print the load report: bar histogram, skipped and excluded codes |
+
+With no `-date`/`-from`/`-to` the run covers the **last trading day** in `-data`. Bars outside the window are still used for indicator warm-up; only the output is filtered.
+
+### Input data
+
+One CSV per code, header `date,open,high,low,close,volume`, dates `YYYY-MM-DD`, CRLF line endings. Every field is stripped of its carriage return before parsing.
+
+- Files with **fewer than 250 bars** are skipped and listed by name (`-stats`).
+- Codes whose prefix matches no rule are **excluded and reported by name and count**, never defaulted to a threshold.
+
+### Conditions
+
+Board and threshold, from the numeric part of the code (`sh600017` → `600017`):
+
+| Prefix | Plate token | Gain threshold |
+| --- | --- | --- |
+| `60*` (`600`/`601`/`603`/`605`), `000*`, `001*`, `002*`, `003*` | `main` | 9.5% |
+| `30*`, `688*` | `gem` | 19% |
+| `920*`, `8*`, `4*` (北交所) | — | excluded |
+
+`gem` covers both `30*` and `688*` with one label and one 19% threshold; there is no `star` value.
+
+Branch B trigger at bar `t` (guarded at `t >= 21`, all terms inclusive unless shown as strict):
+
+| Condition | Expression |
+| --- | --- |
+| Volume surge | `Volume[t] / mean(Volume[t-5..t-1]) >= 2.0` (the 5-bar mean excludes bar `t`) |
+| Gain | `Close[t]/Close[t-1]-1 >= threshold` (9.5% or 19% by board) |
+| Breakout | `Close[t] > max(Close[t-20..t-1])` — strict |
+
+Branch C (`-with-c`), guarded at `t >= 60`:
+
+| Condition | Expression |
+| --- | --- |
+| Drawdown | `peak = max(High[t-59..t])` — the 60-bar highest **high, today included**; `dd = Close[t]/peak - 1 ∈ [-0.20, -0.05]` |
+| Bullish candle | `Close[t] > Open[t]` |
+| Confirmations (≥ 2 of 3) | `HIST[t] > HIST[t-1]` (MACD histogram, **one** comparison) · `RSI14[t] > RSI14[t-1]` · `OBV[t] > max(OBV[t-20..t-1])` |
+
+Two details that are easy to get wrong: `dd` is measured from the 60-bar highest **high including today**, not from a close-based peak at the breakout bar; and the HIST confirmation is a **single** comparison — the reference has no `HIST[t-1] < HIST[t-2]` clause.
+
+A bar that matches both B and C is classified as **B**; there is one row per `(date, code)`.
+
+一字 (one-word) exclusion: `High == Low` or `(High-Low)/Close[t-1] < 0.005`.
+
+- **Branch B**: such a bar is excluded outright — it never appears in the output. The count is reported in the console (`yiziban_excluded`), and `-show-excluded` prints the dropped bars.
+- **Branch C**: the same rule applies; a one-word bar is dropped there too, so the two branches agree.
+
+> 一字在 B、C 两条支路都直接排除、不输出；`is_yiziban` 列恒为 0，保留仅为对齐输出格式。
+
+Optional A filter (`-with-a`):
+
+```
+SMA5[t] > SMA20[t]
+SMA5[t] > SMA5[t-1] > SMA5[t-2] > SMA5[t-3]     // rising three bars
+SMA20[t] >= SMA20[t-1]
+```
+
+### `reasons` tokens
+
+`reasons` is a semicolon-separated, human-readable trace of why a row was picked.
+
+| Token | Branch | Meaning |
+| --- | --- | --- |
+| `vol2.31x` | B | `Volume[t] / mean(Volume[t-5..t-1])`, two decimals |
+| `chg+9.98%` | B | `(Close[t]/Close[t-1]-1)*100`, signed, two decimals |
+| `newhigh20` | B | `Close[t] > max(Close[t-20..t-1])` |
+| `dd-17.5%` | C | `Close[t]/max(High[t-59..t]) - 1`, signed, one decimal |
+| `yangxian` | C | `Close[t] > Open[t]` (bullish candle) |
+| `confirm2/3` \| `confirm3/3` | C | how many of the three confirmations fired |
+| `main` \| `gem` | both | plate token (9.5% / 19%) |
+| `A-ma5>ma20+slope` | both | only with `-with-a`: the A trend filter passed (appended last) |
+
+Examples: `vol3.02x; chg+9.90%; newhigh20; main` (B) and `dd-17.5%; yangxian; confirm2/3; gem` (C); with `-with-a` either ends in `; A-ma5>ma20+slope`.
+
+### Output
+
+A per-day table on the terminal:
+
+```
+2024-09-30  picks=103
+  CODE          CLOSE     CHG%     VOL  PLATE  REASONS
+  sh688277       8.81  +20.03%   5.65x  gem    vol5.65x; chg+20.03%; newhigh20; gem
+  sh688261      40.73  +20.08%   3.88x  gem    vol3.88x; chg+20.08%; newhigh20; gem
+  ...
+```
+
+and `picks.csv` with the fixed header (picks only — the 一字 bars are never written):
+
+```
+date,code,close,pct_chg,vol_ratio,is_new_high,plate,limit_pct,is_yiziban,reasons
+2024-09-30,sh688277,8.81,20.03,5.65,1,gem,19.0,0,vol5.65x; chg+20.03%; newhigh20; gem
+```
+
+`close` and `pct_chg` are printed with 2 decimals; `pct_chg = (Close[t]/Close[t-1]-1)*100`; `limit_pct` is the board's threshold (9.5 or 19). Rows are ordered by date, then by the **raw (unrounded)** `vol_ratio` descending, then by `code`, so two rows that both print `3.52` still come out in the reference's order.
+
+The console summary reports both 一字 denominators, labelled:
+
+```
+入选 1510 条 / 有入选的日子 524 / 主板 1075 / 双创 435
+yiziban_excluded=20   (would-be picks blocked: 19 hard + 1 soft)
+yiziban_market=704     (all one-word bars in range: 384 at/above threshold, 320 below)
+signals=1530 (picks 1510 + one-word blocked 20), exclusion rate 1.31%
+```
+
+`yiziban_excluded` is what the pick list lost (these bars would have been B picks): 20 of 1,530 signals, i.e. **1.31%**. `yiziban_market` is a different denominator — every one-word bar in the pool (704 = 384 at or above the board threshold + 320 below). Those 320 could never be picks, so they must never enter an exclusion rate; the field is labelled "全库一字 bar" and is context only. The pool is **585 of 600 files** (15 files have fewer than 250 bars and are skipped).
+
+### Acceptance
+
+The output is checked byte-for-byte against the reference implementation's own files (`screener/testdata/`, provenance in `screener/testdata/README.md`):
+
+| Run | Rows | Check |
+| --- | --- | --- |
+| default, 2024-03-11..2026-11-27 | 1,510 (main 1,075 / gem 435) | byte-identical to `picks_all_B.csv` |
+| `-with-a` | 955 (main 684 / gem 271) | byte-identical to `gobt_full_v2_A.csv` |
+| `-with-c` | 57,747 (main 30,689 / gem 27,058) | count + sha256 + byte diff against `gobt_full_v2_C.csv` |
+| `-with-a -with-c` | 14,720 (main 7,273 / gem 7,447) | count + sha256 + byte diff against `gobt_full_v2_AC.csv` |
+| `-date 2024-09-30` | 103 (main 71 / gem 32) | byte-identical to `gobt_day_v2.csv` |
+| `-date 2024-09-30 -with-a` | 103 | byte-identical to `gobt_dayA_v2.csv` |
+| `-from 2024-06-11 -to 2026-10-26` | 1,447 (main 1,036 / gem 411) | `(code, date)` set equals the backtest event set, 0 missing / 0 extra |
+
+Warm-up and calendar, as the reference implements them:
+
+```
+B 支路最小可算   : 21 根（20 日新高要 21、5 日均量要 6）        picks.go:122
+C 支路跳过       : 前 60 根（60 日回看）                      picks.go:27
+回测日历起点     : 索引 60（给 C 留热身）→ events_b_all 首日 2024-06-11
+```
+
+`picks_all_B` 的 1,510 与 `events_b_all` 的 1,447 差 63 条 = 头部 41（回测日历晚起）+ 尾部 22（末尾无 T+20 出场），不是漏行；两者不可互换：选股器对 `picks_all_B`，回测对 `events_b_all`。 The date-floor run above reproduces the backtest pool without any extra flag; there is no warm-up flag to tune.
+
+`picks` 没有日历起点：逐票判断 `i>=21`（B 支路）/ `i>=60`（C 支路），`-from/-to` 只做日期过滤。首条不是某条规则定的，而是哪只票先攒够 21 根、且那天同时满足涨幅+量比+20 日新高+非一字（实测首条 `2024-04-29 / sh688089`，该票自己的第 24 根）。`backtest` 则是日历索引 `[60, nCal-hold-3)`。两者不可互推。
+
+实现用 `i >= 21`（需要该票第 **22** 根才判），而数学上 `max(Close[t-20..t-1])` 只要 `t >= 20`（第 21 根）就够。实现比最小值**严一根**，这是参考实现的保守取值，照抄不改；效果是「某票自己的第 21 根」上出现的大阳线不会被选中。实测三个反例（参考实现同样不选）：`sh600505 2024-05-13`（idx 20、+10.03%、量比 2.18）、`sh603139 2024-05-09`（idx 20、+10.02%、量比 3.86）、`sh605169 2024-05-13`（idx 20、+10.75%、量比 2.01）——三条都满足涨幅+量比+新高+非一字，只因 `i>=21` 被挡。
+
+Two tests pin the acceptance hashes exactly (`TestSHA256FullRangeDefault`, `TestSHA256SingleDay20240930`): full range → `b233720de9c3c3b70d3d00d221444cea3bba34b3133ba6363747b92f82a79f4b` (1,510 rows), `2024-09-30` → `e0a249b00ecf6e5332335c736e7230f5e288304cd01f246a819b8736945722ff` (103 rows).
+
+Tests read the market snapshot from one place only:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `FLYTRAP_SCREENER_DATA` | `/data/home/kube/.orca/bots/wasp/bench/flytrap-oos/data` | the per-code CSV directory; the only environment variable this package reads |
+
+```sh
+go test ./...                                                    # green; data-driven tests skip
+FLYTRAP_SCREENER_DATA=/path/to/data go test ./screener -v        # verifies against the reference
+FLYTRAP_SCREENER_DATA=/tmp/definitely-not-here-xyz go test ./screener -v
+#   --- SKIP: ... GOLDEN NOT VERIFIED: data dir missing (FLYTRAP_SCREENER_DATA=/tmp/definitely-not-here-xyz)
+```
+
+The vendored goldens are read from `screener/testdata/` by relative path; the two large reference files and the backtest event set are looked for at fixed absolute paths and, when absent, degrade to the count + sha256 checks (or skip with the path they expected). Nothing else is configurable.
+
+Branch C's measured value, with scope labels:
+
+- **backtest event-set scope** (the lead's figures, not measured by this tool): C alone 425 events = 1.24%; `A∧B∧C` is 3.2% of `A∧(B∨C)`; adding C dilutes the v2 result from −3.72pp to −2.08pp. **The switch exists for reproduction, not as a recommended configuration.**
+- **pick-list scope** (measured with the reference binary): `A∧B` = 955, `A∧(B∨C)` = 14,721 — C adds 13,766 rows under A. C has no volume or breakout gate, so on a pick list it fires very broadly.
+
+Indicator arithmetic: SMA comes from `indicator.SMA` and is proven identical to the library's own output (`TestUsesLibrarySMA`). Against a from-scratch rolling mean the max absolute difference is 7.11e-14 (SMA5) and 6.39e-14 (SMA20) — not zero, and enough to flip 41 A-filter decisions on this data, which is why the library output is used rather than a local reimplementation (`TestSMAMatchesNaiveRecurrence` reports both numbers).
+
+The data-driven tests read the market snapshot from outside the repo and skip when it is absent, so `go test ./...` is green without it. The unit tests cover 一字 (both shapes, plus low-amplitude-below-threshold not being counted), the 9.5/19 brackets, `Close == max20` vs `> max20`, `vol_ratio` exactly 2.0 vs 1.9999, `-volk`, raw-ratio ordering with printed ties, C's reason tokens, the 250-bar load gate and CRLF parsing.
 
 ## Development
 
