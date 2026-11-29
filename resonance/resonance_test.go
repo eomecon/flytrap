@@ -2,6 +2,7 @@ package resonance
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -169,5 +170,183 @@ func TestEmptyInput(t *testing.T) {
 func TestDirectionString(t *testing.T) {
 	if Buy.String() != "buy" || Sell.String() != "sell" || Neutral.String() != "neutral" {
 		t.Fatalf("bad direction strings: %v %v %v", Buy, Sell, Neutral)
+	}
+}
+
+// documentedWarmup mirrors the warm-up formula published in README.md so tests
+// assert the documented contract instead of the implementation.
+func documentedWarmup(cfg Config) int {
+	cfg = normalizeConfig(cfg)
+	return maxInt(
+		maxInt(cfg.EMAFast, cfg.EMASlow)-1,
+		effectiveMACDSlow(cfg)+cfg.MACDSignal-2,
+		cfg.KDJPeriod-1,
+		cfg.BOLLPeriod-1,
+		cfg.ATRPeriod-1,
+		cfg.RSIPeriod,
+		cfg.OBVPeriod,
+	)
+}
+
+// noisyCandles builds deterministic synthetic bars: no data files, no network.
+func noisyCandles(n int) []market.Candle {
+	candles := make([]market.Candle, n)
+	price := 100.0
+	for i := 0; i < n; i++ {
+		drift := 0.05 * math.Sin(float64(i)/3)
+		noise := 0.4 * math.Sin(float64(i)*1.7)
+		close := price + drift + noise
+		if close < 1 {
+			close = 1
+		}
+		open := price
+		candles[i] = market.Candle{
+			Time:   time.Unix(int64(1700000000+i*86400), 0),
+			Open:   open,
+			High:   math.Max(open, close) + 0.2,
+			Low:    math.Min(open, close) - 0.2,
+			Close:  close,
+			Volume: 1000 + 100*math.Sin(float64(i)/5) + 200,
+		}
+		price = close
+	}
+	return candles
+}
+
+func firstReadyIndex(results []Result) int {
+	for i := range results {
+		if results[i].Ready {
+			return i
+		}
+	}
+	return -1
+}
+
+func countReady(results []Result) int {
+	ready := 0
+	for i := range results {
+		if results[i].Ready {
+			ready++
+		}
+	}
+	return ready
+}
+
+// checkNoNaNReady fails if any Ready bar carries a NaN score, alignment or vote.
+func checkNoNaNReady(t *testing.T, label string, results []Result) {
+	t.Helper()
+	for i := range results {
+		if !results[i].Ready {
+			continue
+		}
+		r := results[i]
+		if math.IsNaN(r.Score) || math.IsNaN(r.Alignment) {
+			t.Fatalf("%s: results[%d] ready with NaN score=%v alignment=%v", label, i, r.Score, r.Alignment)
+		}
+		for _, v := range r.Votes {
+			if math.IsNaN(v.Value) || math.IsNaN(v.Score) {
+				t.Fatalf("%s: results[%d] ready with NaN vote %+v", label, i, v)
+			}
+		}
+	}
+}
+
+func TestFastEMAWarmupNoNaN(t *testing.T) {
+	pairs := [][2]int{{40, 12}, {120, 62}, {200, 62}}
+	candles := noisyCandles(260)
+	for _, p := range pairs {
+		cfg := DefaultConfig()
+		cfg.EMAFast, cfg.EMASlow = p[0], p[1]
+		label := fmt.Sprintf("EMA %d/%d", p[0], p[1])
+		results := Evaluate(candles, cfg)
+		warmup := documentedWarmup(cfg)
+		if got := firstReadyIndex(results); got != warmup {
+			t.Fatalf("%s: first ready index=%d, want %d", label, got, warmup)
+		}
+		if got, want := countReady(results), len(results)-warmup; got != want {
+			t.Fatalf("%s: ready bars=%d, want %d", label, got, want)
+		}
+		checkNoNaNReady(t, label, results)
+		if _, err := json.Marshal(results); err != nil {
+			t.Fatalf("%s: results should be JSON marshalable: %v", label, err)
+		}
+	}
+}
+
+func TestFastEMAWarmupBoundary(t *testing.T) {
+	candles := noisyCandles(260)
+
+	// EMASlow=12 keeps the MACD term at 33, so the documented warm-up is 33
+	// until the fast EMA needs more bars than that.
+	base := DefaultConfig()
+	base.EMASlow = 12
+
+	// 26/12 is one of the pairs the fix leaves untouched, so its Ready count is
+	// the default warm-up behaviour to compare against.
+	reference := base
+	reference.EMAFast = 26
+	refResults := Evaluate(candles, reference)
+	refReady := countReady(refResults)
+
+	atBoundary := base
+	atBoundary.EMAFast = 34
+	if got := documentedWarmup(atBoundary); got != 33 {
+		t.Fatalf("EMA 34/12: warmup=%d, want 33", got)
+	}
+	results := Evaluate(candles, atBoundary)
+	if got := firstReadyIndex(results); got != 33 {
+		t.Fatalf("EMA 34/12: first ready index=%d, want 33", got)
+	}
+	if got := countReady(results); got != refReady {
+		t.Fatalf("EMA 34/12: ready bars=%d, want %d (same as EMA 26/12)", got, refReady)
+	}
+	checkNoNaNReady(t, "EMA 34/12", results)
+
+	pastBoundary := base
+	pastBoundary.EMAFast = 35
+	if got := documentedWarmup(pastBoundary); got != 34 {
+		t.Fatalf("EMA 35/12: warmup=%d, want 34", got)
+	}
+	results = Evaluate(candles, pastBoundary)
+	if got := firstReadyIndex(results); got != 34 {
+		t.Fatalf("EMA 35/12: first ready index=%d, want 34", got)
+	}
+	if got, want := countReady(results), refReady-1; got != want {
+		t.Fatalf("EMA 35/12: ready bars=%d, want %d (one extra warm-up bar)", got, want)
+	}
+	checkNoNaNReady(t, "EMA 35/12", results)
+	if _, err := json.Marshal(results); err != nil {
+		t.Fatalf("EMA 35/12: results should be JSON marshalable: %v", err)
+	}
+}
+
+func TestWarmupUnchangedForNormalParams(t *testing.T) {
+	// The fix must be a no-op for these pairs: max(EMAFast, EMASlow) == EMASlow,
+	// so the first warm-up term is unchanged. wantWarmup holds the values the
+	// pre-fix formula produced.
+	pairs := [][2]int{{12, 26}, {26, 12}, {5, 35}, {60, 120}, {9, 9}}
+	wantWarmup := map[[2]int]int{
+		{12, 26}:  33,
+		{26, 12}:  33,
+		{5, 35}:   34,
+		{60, 120}: 119,
+		{9, 9}:    33,
+	}
+	candles := noisyCandles(260)
+	for _, p := range pairs {
+		cfg := DefaultConfig()
+		cfg.EMAFast, cfg.EMASlow = p[0], p[1]
+		label := fmt.Sprintf("EMA %d/%d", p[0], p[1])
+		warmup := documentedWarmup(cfg)
+		if warmup != wantWarmup[p] {
+			t.Fatalf("%s: documented warmup=%d, want %d", label, warmup, wantWarmup[p])
+		}
+		results := Evaluate(candles, cfg)
+		if got := firstReadyIndex(results); got != warmup {
+			t.Fatalf("%s: first ready index=%d, want %d", label, got, warmup)
+		}
+		if got, want := countReady(results), len(results)-warmup; got != want {
+			t.Fatalf("%s: ready bars=%d, want %d", label, got, want)
+		}
 	}
 }

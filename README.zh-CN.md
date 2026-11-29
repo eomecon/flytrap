@@ -125,7 +125,7 @@ StopLoss  = Close - ATRStopMult*ATR（Buy）
 指标全部就绪前的结果 `Ready=false`。默认前 33 根 K 线为预热期，第 34 根开始 `Ready=true`：
 
 ```
-warmup = max(EMASlow-1,
+warmup = max(max(EMAFast, EMASlow)-1,
              MACDSlow+MACDSignal-2,
              KDJPeriod-1,
              BOLLPeriod-1,

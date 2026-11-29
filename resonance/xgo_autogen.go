@@ -134,7 +134,7 @@ func Evaluate(candles []market.Candle, cfg Config) []Result {
 //line resonance/resonance.xgo:156:1
 	sar := indicator.SAR(candles, cfg.SARStep, cfg.SARMax)
 //line resonance/resonance.xgo:158:1
-	warmup := maxInt(cfg.EMASlow-1, effectiveMACDSlow(cfg)+cfg.MACDSignal-2, cfg.KDJPeriod-1, cfg.BOLLPeriod-1, cfg.ATRPeriod-1, cfg.RSIPeriod, cfg.OBVPeriod)
+	warmup := maxInt(maxInt(cfg.EMAFast, cfg.EMASlow)-1, effectiveMACDSlow(cfg)+cfg.MACDSignal-2, cfg.KDJPeriod-1, cfg.BOLLPeriod-1, cfg.ATRPeriod-1, cfg.RSIPeriod, cfg.OBVPeriod)
 //line resonance/resonance.xgo:168:1
 	for
 //line resonance/resonance.xgo:168:1
@@ -158,7 +158,7 @@ func Evaluate(candles []market.Candle, cfg Config) []Result {
 //line resonance/resonance.xgo:177:1
 		r := Result{Time: candles[i].Time, Close: candles[i].Close, ATR: atrValue, ATRPct: atrPct, Votes: []Vote{}}
 //line resonance/resonance.xgo:184:1
-		if i < warmup || math.IsNaN(emaSlow[i]) || math.IsNaN(macd.DEA[i]) || math.IsNaN(kdj.K[i]) || math.IsNaN(boll.Middle[i]) || math.IsNaN(atr[i]) || math.IsNaN(rsi[i]) {
+		if i < warmup || math.IsNaN(emaFast[i]) || math.IsNaN(emaSlow[i]) || math.IsNaN(macd.DEA[i]) || math.IsNaN(kdj.K[i]) || math.IsNaN(boll.Middle[i]) || math.IsNaN(atr[i]) || math.IsNaN(rsi[i]) {
 //line resonance/resonance.xgo:187:1
 			results[i] = r
 //line resonance/resonance.xgo:188:1

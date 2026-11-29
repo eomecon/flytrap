@@ -125,7 +125,7 @@ When `MinATRPct > 0` and `ATR/Close*100` is below it, the result is marked `Filt
 Results before all indicators are ready have `Ready=false`. By default the first 33 bars are warm-up and `Ready=true` starts at bar 34:
 
 ```
-warmup = max(EMASlow-1,
+warmup = max(max(EMAFast, EMASlow)-1,
              MACDSlow+MACDSignal-2,
              KDJPeriod-1,
              BOLLPeriod-1,
