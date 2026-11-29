@@ -156,7 +156,7 @@ func Evaluate(candles []market.Candle, cfg Config) []Result {
 	sar := indicator.SAR(candles, cfg.SARStep, cfg.SARMax)
 
 	warmup := maxInt(
-		cfg.EMASlow-1,
+		maxInt(cfg.EMAFast, cfg.EMASlow)-1,
 		effectiveMACDSlow(cfg)+cfg.MACDSignal-2,
 		cfg.KDJPeriod-1,
 		cfg.BOLLPeriod-1,
@@ -181,7 +181,7 @@ func Evaluate(candles []market.Candle, cfg Config) []Result {
 			ATRPct: atrPct,
 			Votes:  []Vote{},
 		}
-		if i < warmup || math.IsNaN(emaSlow[i]) || math.IsNaN(macd.DEA[i]) ||
+		if i < warmup || math.IsNaN(emaFast[i]) || math.IsNaN(emaSlow[i]) || math.IsNaN(macd.DEA[i]) ||
 			math.IsNaN(kdj.K[i]) || math.IsNaN(boll.Middle[i]) ||
 			math.IsNaN(atr[i]) || math.IsNaN(rsi[i]) {
 			results[i] = r
