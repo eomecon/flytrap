@@ -232,6 +232,43 @@ func isCReason(s string) bool {
 		bytes.Contains([]byte(s), []byte("/3; "))
 }
 
+// TestYizibanOnBranchC pins the one-word split between the branches: B never
+// emits such a bar, while C has no one-word filter, so the reference's withC run
+// carries the same 4 soft one-word rows and they must be reproduced.
+func TestYizibanOnBranchC(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.WithC = true
+	res := screenFullRange(t, "2024-03-11", "2026-11-27", cfg)
+	want := [][2]string{
+		{"2025-06-17", "sh600775"},
+		{"2025-08-25", "sh601006"},
+		{"2026-02-09", "sh601985"},
+		{"2026-02-12", "sz002272"},
+	}
+	var got [][2]string
+	for _, p := range res.Picks {
+		if p.IsYiziban {
+			got = append(got, [2]string{p.Date, p.Code})
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("withC is_yiziban=1 rows = %d %v, want %d %v", len(got), got, len(want), want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("withC is_yiziban row %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+	// The default (B-only) list must never carry the flag.
+	if base := screenFullRange(t, "2024-03-11", "2026-11-27", DefaultConfig()); base.Picks != nil {
+		for _, p := range base.Picks {
+			if p.IsYiziban {
+				t.Fatalf("default list carries is_yiziban=1: %s %s", p.Date, p.Code)
+			}
+		}
+	}
+}
+
 func headPairs(s [][2]string, n int) [][2]string {
 	if len(s) < n {
 		return s

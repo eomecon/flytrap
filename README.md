@@ -226,7 +226,12 @@ Two details that are easy to get wrong: `dd` is measured from the 60-bar highest
 
 A bar that matches both B and C is classified as **B**; there is one row per `(date, code)`.
 
-一字 (one-word) exclusion, shared by both branches: `High == Low` or `(High-Low)/Close[t-1] < 0.005`. Such a bar is **never listed** — it is dropped, counted, and reported in the console (`yiziban_excluded`), so `is_yiziban` in `picks.csv` is always `0`. `-show-excluded` prints the dropped bars for inspection.
+一字 (one-word) exclusion: `High == Low` or `(High-Low)/Close[t-1] < 0.005`.
+
+- **Branch B**: such a bar is excluded outright — it never appears in the output. The count is reported in the console (`yiziban_excluded`), and `-show-excluded` prints the dropped bars. In the default list `is_yiziban` is therefore always `0`.
+- **Branch C**: no one-word filter (the reference does not have one). A C row whose bar is one-word is emitted normally with `is_yiziban=1` — in practice only soft one-word bars qualify, since `High == Low` implies `Close <= Open` and C requires `Close > Open`.
+
+> `-with-c` 的名单里可能出现 `is_yiziban=1`（本期 4 行，均为软一字：`H≠L`、区间 <0.5%、且 `C>O`）。**标 1 的意思是当日接近一字、次日大概率买不进，不得下单**；默认口径（只 B）该列恒为 0。
 
 Optional A filter (`-with-a`):
 
@@ -308,6 +313,12 @@ C 支路跳过       : 前 60 根（60 日回看）                      picks.g
 ```
 
 `picks_all_B` 的 1,510 与 `events_b_all` 的 1,447 差 63 条 = 头部 41（回测日历晚起）+ 尾部 22（末尾无 T+20 出场），不是漏行；两者不可互换：选股器对 `picks_all_B`，回测对 `events_b_all`。 The date-floor run above reproduces the backtest pool without any extra flag; there is no warm-up flag to tune.
+
+`picks` 没有日历起点：逐票判断 `i>=21`（B 支路）/ `i>=60`（C 支路），`-from/-to` 只做日期过滤。首条不是某条规则定的，而是哪只票先攒够 21 根、且那天同时满足涨幅+量比+20 日新高+非一字（实测首条 `2024-04-29 / sh688089`，该票自己的第 24 根）。`backtest` 则是日历索引 `[60, nCal-hold-3)`。两者不可互推。
+
+实现用 `i >= 21`（需要该票第 **22** 根才判），而数学上 `max(Close[t-20..t-1])` 只要 `t >= 20`（第 21 根）就够。实现比最小值**严一根**，这是参考实现的保守取值，照抄不改；效果是「某票自己的第 21 根」上出现的大阳线不会被选中。实测三个反例（参考实现同样不选）：`sh600505 2024-05-13`（idx 20、+10.03%、量比 2.18）、`sh603139 2024-05-09`（idx 20、+10.02%、量比 3.86）、`sh605169 2024-05-13`（idx 20、+10.75%、量比 2.01）——三条都满足涨幅+量比+新高+非一字，只因 `i>=21` 被挡。
+
+Two tests pin the acceptance hashes exactly (`TestSHA256FullRangeDefault`, `TestSHA256SingleDay20240930`): full range → `b233720de9c3c3b70d3d00d221444cea3bba34b3133ba6363747b92f82a79f4b` (1,510 rows), `2024-09-30` → `e0a249b00ecf6e5332335c736e7230f5e288304cd01f246a819b8736945722ff` (103 rows). They read the data directory from `FLYTRAP_SCREENER_DATA` and skip with that variable named when it is absent.
 
 Branch C's measured value, with scope labels:
 
