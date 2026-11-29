@@ -42,6 +42,12 @@ type Weights struct {
 
 // Config 是共振算法的参数，建议从 DefaultConfig() 开始修改。
 type Config struct {
+	// EMAFast 应小于 EMASlow。两者写反不会报错，但会翻转 EMA 投票的符号：
+	// emaVote 用 (fast-slow)/slow 衡量快慢线价差，把慢周期放进 fast 时整个比值变号，
+	// 原本的买入信号会变成卖出信号。
+	//
+	// 这与 MACDFast/MACDSlow 的约定不同：indicator.MACD 在 fast > slow 时会静默交换
+	// 两者后再计算，因此同一个 Config 里同类的“快慢周期”参数对存在两套语义。
 	EMAFast, EMASlow int
 	EMAFullSpread    float64
 

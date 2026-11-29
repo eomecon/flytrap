@@ -93,495 +93,495 @@ func (d Direction) String() string {
 		return "neutral"
 	}
 }
-//line resonance/resonance.xgo:71:1
+//line resonance/resonance.xgo:77:1
 // DefaultConfig 返回一套常用的共振参数。
 func DefaultConfig() Config {
-//line resonance/resonance.xgo:73:1
+//line resonance/resonance.xgo:79:1
 	return Config{EMAFast: 12, EMASlow: 26, EMAFullSpread: 0.02, MACDFast: 12, MACDSlow: 26, MACDSignal: 9, KDJPeriod: 9, KDJKPeriod: 3, KDJDPeriod: 3, BOLLPeriod: 20, BOLLMult: 2, ATRPeriod: 14, ATRStopMult: 2, MinATRPct: 0, RSIPeriod: 14, OBVPeriod: 30, SARStep: 0.02, SARMax: 0.2, Weights: Weights{EMA: 1.5, MACD: 1.5, KDJ: 1, BOLL: 1, RSI: 1, OBV: 1, SAR: 1}, BuyThreshold: 40, SellThreshold: -40, MinAlignment: 0.5}
 }
-//line resonance/resonance.xgo:138:1
+//line resonance/resonance.xgo:144:1
 // Evaluate 对整段 K 线逐根计算共振结果。
 func Evaluate(candles []market.Candle, cfg Config) []Result {
-//line resonance/resonance.xgo:440:1
+//line resonance/resonance.xgo:446:1
 	cfg = normalizeConfig(cfg)
-//line resonance/resonance.xgo:141:1
+//line resonance/resonance.xgo:147:1
 	n := len(candles)
-//line resonance/resonance.xgo:142:1
+//line resonance/resonance.xgo:148:1
 	results := make([]Result, n)
-//line resonance/resonance.xgo:143:1
+//line resonance/resonance.xgo:149:1
 	if n == 0 {
-//line resonance/resonance.xgo:144:1
+//line resonance/resonance.xgo:150:1
 		return results
 	}
-//line resonance/resonance.xgo:147:1
-	closes := market.Closes(candles)
-//line resonance/resonance.xgo:148:1
-	emaFast := indicator.EMA(closes, cfg.EMAFast)
-//line resonance/resonance.xgo:149:1
-	emaSlow := indicator.EMA(closes, cfg.EMASlow)
-//line resonance/resonance.xgo:150:1
-	macd := indicator.MACD(closes, cfg.MACDFast, cfg.MACDSlow, cfg.MACDSignal)
-//line resonance/resonance.xgo:151:1
-	kdj := indicator.KDJ(candles, cfg.KDJPeriod, cfg.KDJKPeriod, cfg.KDJDPeriod)
-//line resonance/resonance.xgo:152:1
-	boll := indicator.BOLL(closes, cfg.BOLLPeriod, cfg.BOLLMult)
 //line resonance/resonance.xgo:153:1
-	atr := indicator.ATR(candles, cfg.ATRPeriod)
+	closes := market.Closes(candles)
 //line resonance/resonance.xgo:154:1
-	rsi := indicator.RSI(closes, cfg.RSIPeriod)
+	emaFast := indicator.EMA(closes, cfg.EMAFast)
 //line resonance/resonance.xgo:155:1
-	obv := indicator.OBV(candles)
+	emaSlow := indicator.EMA(closes, cfg.EMASlow)
 //line resonance/resonance.xgo:156:1
-	sar := indicator.SAR(candles, cfg.SARStep, cfg.SARMax)
+	macd := indicator.MACD(closes, cfg.MACDFast, cfg.MACDSlow, cfg.MACDSignal)
+//line resonance/resonance.xgo:157:1
+	kdj := indicator.KDJ(candles, cfg.KDJPeriod, cfg.KDJKPeriod, cfg.KDJDPeriod)
 //line resonance/resonance.xgo:158:1
+	boll := indicator.BOLL(closes, cfg.BOLLPeriod, cfg.BOLLMult)
+//line resonance/resonance.xgo:159:1
+	atr := indicator.ATR(candles, cfg.ATRPeriod)
+//line resonance/resonance.xgo:160:1
+	rsi := indicator.RSI(closes, cfg.RSIPeriod)
+//line resonance/resonance.xgo:161:1
+	obv := indicator.OBV(candles)
+//line resonance/resonance.xgo:162:1
+	sar := indicator.SAR(candles, cfg.SARStep, cfg.SARMax)
+//line resonance/resonance.xgo:164:1
 	warmup := maxInt(maxInt(cfg.EMAFast, cfg.EMASlow)-1, effectiveMACDSlow(cfg)+cfg.MACDSignal-2, cfg.KDJPeriod-1, cfg.BOLLPeriod-1, cfg.ATRPeriod-1, cfg.RSIPeriod, cfg.OBVPeriod)
-//line resonance/resonance.xgo:168:1
+//line resonance/resonance.xgo:174:1
 	for
-//line resonance/resonance.xgo:168:1
+//line resonance/resonance.xgo:174:1
 	i := 0; i < n;
-//line resonance/resonance.xgo:168:1
+//line resonance/resonance.xgo:174:1
 	i++ {
-//line resonance/resonance.xgo:169:1
+//line resonance/resonance.xgo:175:1
 		atrValue := atr[i]
-//line resonance/resonance.xgo:170:1
+//line resonance/resonance.xgo:176:1
 		if math.IsNaN(atrValue) {
-//line resonance/resonance.xgo:171:1
+//line resonance/resonance.xgo:177:1
 			atrValue = 0
 		}
-//line resonance/resonance.xgo:173:1
+//line resonance/resonance.xgo:179:1
 		atrPct := 0.0
-//line resonance/resonance.xgo:174:1
+//line resonance/resonance.xgo:180:1
 		if candles[i].Close != 0 && atrValue != 0 {
-//line resonance/resonance.xgo:175:1
+//line resonance/resonance.xgo:181:1
 			atrPct = atrValue / candles[i].Close * 100
 		}
-//line resonance/resonance.xgo:177:1
+//line resonance/resonance.xgo:183:1
 		r := Result{Time: candles[i].Time, Close: candles[i].Close, ATR: atrValue, ATRPct: atrPct, Votes: []Vote{}}
-//line resonance/resonance.xgo:184:1
+//line resonance/resonance.xgo:190:1
 		if i < warmup || math.IsNaN(emaFast[i]) || math.IsNaN(emaSlow[i]) || math.IsNaN(macd.DEA[i]) || math.IsNaN(kdj.K[i]) || math.IsNaN(boll.Middle[i]) || math.IsNaN(atr[i]) || math.IsNaN(rsi[i]) {
-//line resonance/resonance.xgo:187:1
+//line resonance/resonance.xgo:193:1
 			results[i] = r
-//line resonance/resonance.xgo:188:1
+//line resonance/resonance.xgo:194:1
 			continue
 		}
-//line resonance/resonance.xgo:191:1
+//line resonance/resonance.xgo:197:1
 		r.Ready = true
-//line resonance/resonance.xgo:192:1
+//line resonance/resonance.xgo:198:1
 		votes := make([]Vote, 0, 7)
-//line resonance/resonance.xgo:450:1
+//line resonance/resonance.xgo:456:1
 		votes = append(votes, emaVote(i, emaFast, emaSlow, cfg))
-//line resonance/resonance.xgo:276:1
+//line resonance/resonance.xgo:282:1
 		votes = append(votes, macdVote(i, macd, cfg))
-//line resonance/resonance.xgo:293:1
+//line resonance/resonance.xgo:299:1
 		votes = append(votes, kdjVote(i, kdj, cfg))
-//line resonance/resonance.xgo:309:1
+//line resonance/resonance.xgo:315:1
 		votes = append(votes, bollVote(i, candles[i].Close, boll, cfg))
-//line resonance/resonance.xgo:318:1
+//line resonance/resonance.xgo:324:1
 		votes = append(votes, rsiVote(i, rsi, cfg))
-//line resonance/resonance.xgo:338:1
+//line resonance/resonance.xgo:344:1
 		votes = append(votes, obvVote(i, candles, obv, cfg))
-//line resonance/resonance.xgo:353:1
+//line resonance/resonance.xgo:359:1
 		votes = append(votes, sarVote(i, candles, sar, cfg))
-//line resonance/resonance.xgo:200:1
+//line resonance/resonance.xgo:206:1
 		r.Votes = votes
-//line resonance/resonance.xgo:202:1
+//line resonance/resonance.xgo:208:1
 		totalWeight := 0.0
-//line resonance/resonance.xgo:203:1
+//line resonance/resonance.xgo:209:1
 		weighted := 0.0
 		for
-//line resonance/resonance.xgo:204:1
+//line resonance/resonance.xgo:210:1
 		_, v := range votes {
-//line resonance/resonance.xgo:205:1
+//line resonance/resonance.xgo:211:1
 			if v.Weight <= 0 {
-//line resonance/resonance.xgo:206:1
+//line resonance/resonance.xgo:212:1
 				continue
 			}
-//line resonance/resonance.xgo:208:1
+//line resonance/resonance.xgo:214:1
 			totalWeight += v.Weight
-//line resonance/resonance.xgo:209:1
+//line resonance/resonance.xgo:215:1
 			weighted += v.Weight * v.Score
 		}
-//line resonance/resonance.xgo:211:1
+//line resonance/resonance.xgo:217:1
 		if totalWeight > 0 {
-//line resonance/resonance.xgo:212:1
+//line resonance/resonance.xgo:218:1
 			r.Score = weighted / totalWeight * 100
-//line resonance/resonance.xgo:213:1
+//line resonance/resonance.xgo:219:1
 			dir := sign(r.Score)
-//line resonance/resonance.xgo:214:1
+//line resonance/resonance.xgo:220:1
 			if dir != 0 {
-//line resonance/resonance.xgo:215:1
+//line resonance/resonance.xgo:221:1
 				agree := 0.0
 				for
-//line resonance/resonance.xgo:216:1
+//line resonance/resonance.xgo:222:1
 				_, v := range votes {
-//line resonance/resonance.xgo:217:1
+//line resonance/resonance.xgo:223:1
 					if v.Weight > 0 && sign(v.Score) == dir {
-//line resonance/resonance.xgo:218:1
+//line resonance/resonance.xgo:224:1
 						agree += v.Weight
 					}
 				}
-//line resonance/resonance.xgo:221:1
+//line resonance/resonance.xgo:227:1
 				r.Alignment = agree / totalWeight
 			}
 		}
-//line resonance/resonance.xgo:225:1
+//line resonance/resonance.xgo:231:1
 		if cfg.MinATRPct > 0 && r.ATRPct < cfg.MinATRPct {
-//line resonance/resonance.xgo:226:1
+//line resonance/resonance.xgo:232:1
 			r.Filtered = true
 		}
-//line resonance/resonance.xgo:228:1
+//line resonance/resonance.xgo:234:1
 		if !r.Filtered && r.Score >= cfg.BuyThreshold && r.Alignment >= cfg.MinAlignment {
-//line resonance/resonance.xgo:229:1
+//line resonance/resonance.xgo:235:1
 			r.Direction = Buy
-//line resonance/resonance.xgo:230:1
+//line resonance/resonance.xgo:236:1
 			r.StopLoss = r.Close - cfg.ATRStopMult*atr[i]
 		} else
-//line resonance/resonance.xgo:231:1
+//line resonance/resonance.xgo:237:1
 		if !r.Filtered && r.Score <= cfg.SellThreshold && r.Alignment >= cfg.MinAlignment {
-//line resonance/resonance.xgo:232:1
+//line resonance/resonance.xgo:238:1
 			r.Direction = Sell
-//line resonance/resonance.xgo:233:1
+//line resonance/resonance.xgo:239:1
 			r.StopLoss = r.Close + cfg.ATRStopMult*atr[i]
 		}
-//line resonance/resonance.xgo:235:1
+//line resonance/resonance.xgo:241:1
 		results[i] = r
 	}
-//line resonance/resonance.xgo:237:1
+//line resonance/resonance.xgo:243:1
 	return results
 }
-//line resonance/resonance.xgo:361:1
+//line resonance/resonance.xgo:367:1
 func normalizeConfig(c Config) Config {
-//line resonance/resonance.xgo:362:1
+//line resonance/resonance.xgo:368:1
 	d := DefaultConfig()
-//line resonance/resonance.xgo:363:1
+//line resonance/resonance.xgo:369:1
 	if c == (Config{}) {
-//line resonance/resonance.xgo:364:1
+//line resonance/resonance.xgo:370:1
 		return d
 	}
-//line resonance/resonance.xgo:366:1
+//line resonance/resonance.xgo:372:1
 	if c.EMAFast <= 0 {
-//line resonance/resonance.xgo:367:1
+//line resonance/resonance.xgo:373:1
 		c.EMAFast = d.EMAFast
 	}
-//line resonance/resonance.xgo:369:1
+//line resonance/resonance.xgo:375:1
 	if c.EMASlow <= 0 {
-//line resonance/resonance.xgo:370:1
+//line resonance/resonance.xgo:376:1
 		c.EMASlow = d.EMASlow
 	}
-//line resonance/resonance.xgo:372:1
+//line resonance/resonance.xgo:378:1
 	if c.EMAFullSpread <= 0 {
-//line resonance/resonance.xgo:373:1
+//line resonance/resonance.xgo:379:1
 		c.EMAFullSpread = d.EMAFullSpread
 	}
-//line resonance/resonance.xgo:375:1
+//line resonance/resonance.xgo:381:1
 	if c.MACDFast <= 0 {
-//line resonance/resonance.xgo:376:1
+//line resonance/resonance.xgo:382:1
 		c.MACDFast = d.MACDFast
 	}
-//line resonance/resonance.xgo:378:1
+//line resonance/resonance.xgo:384:1
 	if c.MACDSlow <= 0 {
-//line resonance/resonance.xgo:379:1
+//line resonance/resonance.xgo:385:1
 		c.MACDSlow = d.MACDSlow
 	}
-//line resonance/resonance.xgo:381:1
+//line resonance/resonance.xgo:387:1
 	if c.MACDSignal <= 0 {
-//line resonance/resonance.xgo:382:1
+//line resonance/resonance.xgo:388:1
 		c.MACDSignal = d.MACDSignal
 	}
-//line resonance/resonance.xgo:384:1
+//line resonance/resonance.xgo:390:1
 	if c.KDJPeriod <= 0 {
-//line resonance/resonance.xgo:385:1
+//line resonance/resonance.xgo:391:1
 		c.KDJPeriod = d.KDJPeriod
 	}
-//line resonance/resonance.xgo:387:1
+//line resonance/resonance.xgo:393:1
 	if c.KDJKPeriod <= 0 {
-//line resonance/resonance.xgo:388:1
+//line resonance/resonance.xgo:394:1
 		c.KDJKPeriod = d.KDJKPeriod
 	}
-//line resonance/resonance.xgo:390:1
+//line resonance/resonance.xgo:396:1
 	if c.KDJDPeriod <= 0 {
-//line resonance/resonance.xgo:391:1
+//line resonance/resonance.xgo:397:1
 		c.KDJDPeriod = d.KDJDPeriod
 	}
-//line resonance/resonance.xgo:393:1
+//line resonance/resonance.xgo:399:1
 	if c.BOLLPeriod <= 0 {
-//line resonance/resonance.xgo:394:1
+//line resonance/resonance.xgo:400:1
 		c.BOLLPeriod = d.BOLLPeriod
 	}
-//line resonance/resonance.xgo:396:1
+//line resonance/resonance.xgo:402:1
 	if c.BOLLMult <= 0 {
-//line resonance/resonance.xgo:397:1
+//line resonance/resonance.xgo:403:1
 		c.BOLLMult = d.BOLLMult
 	}
-//line resonance/resonance.xgo:399:1
+//line resonance/resonance.xgo:405:1
 	if c.ATRPeriod <= 0 {
-//line resonance/resonance.xgo:400:1
+//line resonance/resonance.xgo:406:1
 		c.ATRPeriod = d.ATRPeriod
 	}
-//line resonance/resonance.xgo:402:1
+//line resonance/resonance.xgo:408:1
 	if c.ATRStopMult <= 0 {
-//line resonance/resonance.xgo:403:1
+//line resonance/resonance.xgo:409:1
 		c.ATRStopMult = d.ATRStopMult
 	}
-//line resonance/resonance.xgo:405:1
+//line resonance/resonance.xgo:411:1
 	if c.MinATRPct < 0 {
-//line resonance/resonance.xgo:406:1
+//line resonance/resonance.xgo:412:1
 		c.MinATRPct = 0
 	}
-//line resonance/resonance.xgo:408:1
+//line resonance/resonance.xgo:414:1
 	if c.RSIPeriod <= 0 {
-//line resonance/resonance.xgo:409:1
+//line resonance/resonance.xgo:415:1
 		c.RSIPeriod = d.RSIPeriod
 	}
-//line resonance/resonance.xgo:411:1
+//line resonance/resonance.xgo:417:1
 	if c.OBVPeriod <= 0 {
-//line resonance/resonance.xgo:412:1
+//line resonance/resonance.xgo:418:1
 		c.OBVPeriod = d.OBVPeriod
 	}
-//line resonance/resonance.xgo:414:1
+//line resonance/resonance.xgo:420:1
 	if c.SARStep <= 0 {
-//line resonance/resonance.xgo:415:1
+//line resonance/resonance.xgo:421:1
 		c.SARStep = d.SARStep
 	}
-//line resonance/resonance.xgo:417:1
+//line resonance/resonance.xgo:423:1
 	if c.SARMax <= 0 {
-//line resonance/resonance.xgo:418:1
+//line resonance/resonance.xgo:424:1
 		c.SARMax = d.SARMax
 	}
-//line resonance/resonance.xgo:420:1
+//line resonance/resonance.xgo:426:1
 	if c.SARMax < c.SARStep {
-//line resonance/resonance.xgo:421:1
+//line resonance/resonance.xgo:427:1
 		c.SARMax = c.SARStep
 	}
-//line resonance/resonance.xgo:423:1
+//line resonance/resonance.xgo:429:1
 	if c.Weights == (Weights{}) {
-//line resonance/resonance.xgo:424:1
+//line resonance/resonance.xgo:430:1
 		c.Weights = d.Weights
 	}
-//line resonance/resonance.xgo:426:1
+//line resonance/resonance.xgo:432:1
 	if c.BuyThreshold == 0 && c.SellThreshold == 0 {
-//line resonance/resonance.xgo:427:1
+//line resonance/resonance.xgo:433:1
 		c.BuyThreshold = d.BuyThreshold
-//line resonance/resonance.xgo:428:1
+//line resonance/resonance.xgo:434:1
 		c.SellThreshold = d.SellThreshold
 	} else {
-//line resonance/resonance.xgo:430:1
+//line resonance/resonance.xgo:436:1
 		if c.BuyThreshold == 0 {
-//line resonance/resonance.xgo:431:1
+//line resonance/resonance.xgo:437:1
 			c.BuyThreshold = -c.SellThreshold
 		}
-//line resonance/resonance.xgo:433:1
+//line resonance/resonance.xgo:439:1
 		if c.SellThreshold == 0 {
-//line resonance/resonance.xgo:434:1
+//line resonance/resonance.xgo:440:1
 			c.SellThreshold = -c.BuyThreshold
 		}
 	}
-//line resonance/resonance.xgo:437:1
+//line resonance/resonance.xgo:443:1
 	if c.MinAlignment < 0 {
-//line resonance/resonance.xgo:438:1
+//line resonance/resonance.xgo:444:1
 		c.MinAlignment = 0
 	}
-//line resonance/resonance.xgo:440:1
+//line resonance/resonance.xgo:446:1
 	return c
 }
-//line resonance/resonance.xgo:463:1
+//line resonance/resonance.xgo:469:1
 func maxInt(values ...int) int {
-//line resonance/resonance.xgo:464:1
+//line resonance/resonance.xgo:470:1
 	m := values[0]
-//line resonance/resonance.xgo:465:1
+//line resonance/resonance.xgo:471:1
 	for
-//line resonance/resonance.xgo:465:1
+//line resonance/resonance.xgo:471:1
 	i := 1; i < len(values);
-//line resonance/resonance.xgo:465:1
+//line resonance/resonance.xgo:471:1
 	i++ {
-//line resonance/resonance.xgo:466:1
+//line resonance/resonance.xgo:472:1
 		if values[i] > m {
-//line resonance/resonance.xgo:467:1
+//line resonance/resonance.xgo:473:1
 			m = values[i]
 		}
 	}
-//line resonance/resonance.xgo:470:1
+//line resonance/resonance.xgo:476:1
 	return m
 }
-//line resonance/resonance.xgo:473:1
+//line resonance/resonance.xgo:479:1
 func effectiveMACDSlow(cfg Config) int {
-//line resonance/resonance.xgo:474:1
+//line resonance/resonance.xgo:480:1
 	if cfg.MACDFast > cfg.MACDSlow {
-//line resonance/resonance.xgo:475:1
+//line resonance/resonance.xgo:481:1
 		return cfg.MACDFast
 	}
-//line resonance/resonance.xgo:477:1
+//line resonance/resonance.xgo:483:1
 	return cfg.MACDSlow
 }
-//line resonance/resonance.xgo:249:1
+//line resonance/resonance.xgo:255:1
 func emaVote(i int, fast []float64, slow []float64, cfg Config) Vote {
-//line resonance/resonance.xgo:250:1
+//line resonance/resonance.xgo:256:1
 	spread := 0.0
-//line resonance/resonance.xgo:251:1
+//line resonance/resonance.xgo:257:1
 	if slow[i] != 0 {
-//line resonance/resonance.xgo:252:1
+//line resonance/resonance.xgo:258:1
 		spread = (fast[i] - slow[i]) / slow[i]
 	}
-//line resonance/resonance.xgo:450:1
+//line resonance/resonance.xgo:456:1
 	return Vote{Indicator: "EMA", Value: spread * 100, Score: clamp(spread/cfg.EMAFullSpread, -1, 1), Weight: cfg.Weights.EMA}
 }
-//line resonance/resonance.xgo:443:1
+//line resonance/resonance.xgo:449:1
 func clamp(x float64, low float64, high float64) float64 {
-//line resonance/resonance.xgo:444:1
+//line resonance/resonance.xgo:450:1
 	if x < low {
-//line resonance/resonance.xgo:445:1
+//line resonance/resonance.xgo:451:1
 		return low
 	}
-//line resonance/resonance.xgo:447:1
+//line resonance/resonance.xgo:453:1
 	if x > high {
-//line resonance/resonance.xgo:448:1
+//line resonance/resonance.xgo:454:1
 		return high
 	}
-//line resonance/resonance.xgo:450:1
+//line resonance/resonance.xgo:456:1
 	return x
 }
-//line resonance/resonance.xgo:262:1
+//line resonance/resonance.xgo:268:1
 func macdVote(i int, m indicator.MACDResult, cfg Config) Vote {
-//line resonance/resonance.xgo:263:1
+//line resonance/resonance.xgo:269:1
 	diff := m.DIF[i] - m.DEA[i]
-//line resonance/resonance.xgo:264:1
+//line resonance/resonance.xgo:270:1
 	base := 0.0
-//line resonance/resonance.xgo:265:1
+//line resonance/resonance.xgo:271:1
 	if math.Abs(diff) > 1e-9*(math.Abs(m.DIF[i])+math.Abs(m.DEA[i])+1) {
-//line resonance/resonance.xgo:460:1
+//line resonance/resonance.xgo:466:1
 		base = sign(diff)
 	}
-//line resonance/resonance.xgo:268:1
+//line resonance/resonance.xgo:274:1
 	zero := sign(m.DIF[i])
-//line resonance/resonance.xgo:269:1
+//line resonance/resonance.xgo:275:1
 	mom := 0.0
-//line resonance/resonance.xgo:270:1
+//line resonance/resonance.xgo:276:1
 	if i > 0 && !math.IsNaN(m.HIST[i-1]) {
-//line resonance/resonance.xgo:271:1
+//line resonance/resonance.xgo:277:1
 		delta := m.HIST[i] - m.HIST[i-1]
-//line resonance/resonance.xgo:272:1
+//line resonance/resonance.xgo:278:1
 		if math.Abs(delta) > 1e-9*(math.Abs(m.HIST[i])+math.Abs(m.HIST[i-1])+1) {
-//line resonance/resonance.xgo:273:1
+//line resonance/resonance.xgo:279:1
 			mom = sign(delta)
 		}
 	}
-//line resonance/resonance.xgo:276:1
+//line resonance/resonance.xgo:282:1
 	return Vote{Indicator: "MACD", Value: m.HIST[i], Score: clamp(0.5*base+0.25*zero+0.25*mom, -1, 1), Weight: cfg.Weights.MACD}
 }
-//line resonance/resonance.xgo:453:1
+//line resonance/resonance.xgo:459:1
 func sign(x float64) float64 {
-//line resonance/resonance.xgo:454:1
+//line resonance/resonance.xgo:460:1
 	if x > 0 {
-//line resonance/resonance.xgo:455:1
+//line resonance/resonance.xgo:461:1
 		return 1
 	}
-//line resonance/resonance.xgo:457:1
+//line resonance/resonance.xgo:463:1
 	if x < 0 {
-//line resonance/resonance.xgo:458:1
+//line resonance/resonance.xgo:464:1
 		return -1
 	}
-//line resonance/resonance.xgo:460:1
+//line resonance/resonance.xgo:466:1
 	return 0
 }
-//line resonance/resonance.xgo:284:1
+//line resonance/resonance.xgo:290:1
 func kdjVote(i int, kdj indicator.KDJResult, cfg Config) Vote {
-//line resonance/resonance.xgo:285:1
+//line resonance/resonance.xgo:291:1
 	k := kdj.K[i]
-//line resonance/resonance.xgo:286:1
+//line resonance/resonance.xgo:292:1
 	d := kdj.D[i]
-//line resonance/resonance.xgo:287:1
+//line resonance/resonance.xgo:293:1
 	score := clamp((k-d)/20, -1, 1)
-//line resonance/resonance.xgo:288:1
+//line resonance/resonance.xgo:294:1
 	if k < 20 {
-//line resonance/resonance.xgo:289:1
+//line resonance/resonance.xgo:295:1
 		score = clamp(score+0.2, -1, 1)
 	} else
-//line resonance/resonance.xgo:290:1
+//line resonance/resonance.xgo:296:1
 	if k > 80 {
-//line resonance/resonance.xgo:291:1
+//line resonance/resonance.xgo:297:1
 		score = clamp(score-0.2, -1, 1)
 	}
-//line resonance/resonance.xgo:293:1
+//line resonance/resonance.xgo:299:1
 	return Vote{Indicator: "KDJ", Value: k, Score: score, Weight: cfg.Weights.KDJ}
 }
-//line resonance/resonance.xgo:301:1
-func bollVote(i int, close float64, boll indicator.BOLLResult, cfg Config) Vote {
-//line resonance/resonance.xgo:302:1
-	half := boll.Upper[i] - boll.Middle[i]
-//line resonance/resonance.xgo:303:1
-	pctB := 0.5
-//line resonance/resonance.xgo:304:1
-	score := 0.0
-//line resonance/resonance.xgo:305:1
-	if half > 0 {
-//line resonance/resonance.xgo:306:1
-		pctB = (close - boll.Lower[i]) / (boll.Upper[i] - boll.Lower[i])
 //line resonance/resonance.xgo:307:1
+func bollVote(i int, close float64, boll indicator.BOLLResult, cfg Config) Vote {
+//line resonance/resonance.xgo:308:1
+	half := boll.Upper[i] - boll.Middle[i]
+//line resonance/resonance.xgo:309:1
+	pctB := 0.5
+//line resonance/resonance.xgo:310:1
+	score := 0.0
+//line resonance/resonance.xgo:311:1
+	if half > 0 {
+//line resonance/resonance.xgo:312:1
+		pctB = (close - boll.Lower[i]) / (boll.Upper[i] - boll.Lower[i])
+//line resonance/resonance.xgo:313:1
 		score = clamp((close-boll.Middle[i])/half, -1, 1)
 	}
-//line resonance/resonance.xgo:309:1
+//line resonance/resonance.xgo:315:1
 	return Vote{Indicator: "BOLL", Value: pctB, Score: score, Weight: cfg.Weights.BOLL}
 }
-//line resonance/resonance.xgo:317:1
+//line resonance/resonance.xgo:323:1
 func rsiVote(i int, rsi []float64, cfg Config) Vote {
-//line resonance/resonance.xgo:318:1
+//line resonance/resonance.xgo:324:1
 	return Vote{Indicator: "RSI", Value: rsi[i], Score: clamp((rsi[i]-50)/20, -1, 1), Weight: cfg.Weights.RSI}
 }
-//line resonance/resonance.xgo:326:1
-func obvVote(i int, candles []market.Candle, obv []float64, cfg Config) Vote {
-//line resonance/resonance.xgo:327:1
-	score := 0.0
-//line resonance/resonance.xgo:328:1
-	start := i - cfg.OBVPeriod
-//line resonance/resonance.xgo:329:1
-	if start >= 0 && !math.IsNaN(obv[i]) && !math.IsNaN(obv[start]) {
-//line resonance/resonance.xgo:330:1
-		volSum := 0.0
-//line resonance/resonance.xgo:331:1
-		for
-//line resonance/resonance.xgo:331:1
-		j := start + 1; j <= i;
-//line resonance/resonance.xgo:331:1
-		j++ {
 //line resonance/resonance.xgo:332:1
+func obvVote(i int, candles []market.Candle, obv []float64, cfg Config) Vote {
+//line resonance/resonance.xgo:333:1
+	score := 0.0
+//line resonance/resonance.xgo:334:1
+	start := i - cfg.OBVPeriod
+//line resonance/resonance.xgo:335:1
+	if start >= 0 && !math.IsNaN(obv[i]) && !math.IsNaN(obv[start]) {
+//line resonance/resonance.xgo:336:1
+		volSum := 0.0
+//line resonance/resonance.xgo:337:1
+		for
+//line resonance/resonance.xgo:337:1
+		j := start + 1; j <= i;
+//line resonance/resonance.xgo:337:1
+		j++ {
+//line resonance/resonance.xgo:338:1
 			volSum += candles[j].Volume
 		}
-//line resonance/resonance.xgo:334:1
+//line resonance/resonance.xgo:340:1
 		if volSum > 0 {
-//line resonance/resonance.xgo:335:1
+//line resonance/resonance.xgo:341:1
 			score = clamp((obv[i]-obv[start])/volSum, -1, 1)
 		}
 	}
-//line resonance/resonance.xgo:338:1
+//line resonance/resonance.xgo:344:1
 	return Vote{Indicator: "OBV", Value: obv[i], Score: score, Weight: cfg.Weights.OBV}
 }
-//line resonance/resonance.xgo:346:1
+//line resonance/resonance.xgo:352:1
 func sarVote(i int, candles []market.Candle, sar []float64, cfg Config) Vote {
-//line resonance/resonance.xgo:347:1
+//line resonance/resonance.xgo:353:1
 	score := 0.0
-//line resonance/resonance.xgo:348:1
+//line resonance/resonance.xgo:354:1
 	if sar[i] < candles[i].Close {
-//line resonance/resonance.xgo:349:1
+//line resonance/resonance.xgo:355:1
 		score = 1
 	} else
-//line resonance/resonance.xgo:350:1
+//line resonance/resonance.xgo:356:1
 	if sar[i] > candles[i].Close {
-//line resonance/resonance.xgo:351:1
+//line resonance/resonance.xgo:357:1
 		score = -1
 	}
-//line resonance/resonance.xgo:353:1
+//line resonance/resonance.xgo:359:1
 	return Vote{Indicator: "SAR", Value: sar[i], Score: score, Weight: cfg.Weights.SAR}
 }
-//line resonance/resonance.xgo:240:1
+//line resonance/resonance.xgo:246:1
 // Latest 返回最后一根 K 线的共振结果。
 func Latest(candles []market.Candle, cfg Config) (Result, bool) {
-//line resonance/resonance.xgo:242:1
+//line resonance/resonance.xgo:248:1
 	results := Evaluate(candles, cfg)
-//line resonance/resonance.xgo:243:1
+//line resonance/resonance.xgo:249:1
 	if len(results) == 0 {
-//line resonance/resonance.xgo:244:1
+//line resonance/resonance.xgo:250:1
 		return Result{}, false
 	}
-//line resonance/resonance.xgo:246:1
+//line resonance/resonance.xgo:252:1
 	return results[len(results)-1], true
 }

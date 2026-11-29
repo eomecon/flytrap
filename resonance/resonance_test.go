@@ -173,13 +173,31 @@ func TestDirectionString(t *testing.T) {
 	}
 }
 
-// documentedWarmup mirrors the warm-up formula published in README.md so tests
-// assert the documented contract instead of the implementation.
+// documentedWarmup transcribes the warm-up formula published in README.md
+// ("Warm-up" section), verbatim:
+//
+//	warmup = max(max(EMAFast, EMASlow)-1,
+//	             max(MACDFast, MACDSlow)+MACDSignal-2,
+//	             KDJPeriod-1,
+//	             BOLLPeriod-1,
+//	             ATRPeriod-1,
+//	             RSIPeriod,
+//	             OBVPeriod)
+//
+// It deliberately calls no production helper: it is a transcription of the
+// documentation, so if production drifts away from the docs the contract test
+// fails instead of silently agreeing with the implementation.
+//
+// The README writes the MACD term as MACDSlow+MACDSignal-2; max(MACDFast,
+// MACDSlow) is used here because indicator.MACD swaps the pair when fast > slow,
+// so the longer of the two periods is what actually drives the warm-up.
+//
+// Callers must pass a fully specified config (start from DefaultConfig and
+// override); zero fields are not defaulted here.
 func documentedWarmup(cfg Config) int {
-	cfg = normalizeConfig(cfg)
-	return maxInt(
-		maxInt(cfg.EMAFast, cfg.EMASlow)-1,
-		effectiveMACDSlow(cfg)+cfg.MACDSignal-2,
+	return max(
+		max(cfg.EMAFast, cfg.EMASlow)-1,
+		max(cfg.MACDFast, cfg.MACDSlow)+cfg.MACDSignal-2,
 		cfg.KDJPeriod-1,
 		cfg.BOLLPeriod-1,
 		cfg.ATRPeriod-1,
@@ -320,33 +338,41 @@ func TestFastEMAWarmupBoundary(t *testing.T) {
 	}
 }
 
-func TestWarmupUnchangedForNormalParams(t *testing.T) {
-	// The fix must be a no-op for these pairs: max(EMAFast, EMASlow) == EMASlow,
-	// so the first warm-up term is unchanged. wantWarmup holds the values the
-	// pre-fix formula produced.
-	pairs := [][2]int{{12, 26}, {26, 12}, {5, 35}, {60, 120}, {9, 9}}
-	wantWarmup := map[[2]int]int{
-		{12, 26}:  33,
-		{26, 12}:  33,
-		{5, 35}:   34,
-		{60, 120}: 119,
-		{9, 9}:    33,
-	}
-	candles := noisyCandles(260)
+// TestWarmupMatchesDocumentedContract pins the contract instead of snapshots:
+// for fixed candles, the first bar with Ready=true must be exactly the warm-up
+// length the README documents. Because documentedWarmup is a transcription of
+// the docs (not a call into production), a production change that contradicts
+// the documentation fails here.
+func TestWarmupMatchesDocumentedContract(t *testing.T) {
+	// 26/12 and 40/12 are the two faces of the NaN bug the warm-up fix closed:
+	// 26/12 has an empty NaN window (EMA(26) is valid at index 25, well inside
+	// the MACD-driven warm-up of 33), while 40/12 has a non-empty one (EMA(40)
+	// is valid only from index 39, past the MACD-driven 33).
+	pairs := [][2]int{{12, 26}, {5, 35}, {9, 9}, {26, 12}, {40, 12}, {120, 62}}
+	candles := noisyCandles(300)
 	for _, p := range pairs {
 		cfg := DefaultConfig()
 		cfg.EMAFast, cfg.EMASlow = p[0], p[1]
 		label := fmt.Sprintf("EMA %d/%d", p[0], p[1])
+
 		warmup := documentedWarmup(cfg)
-		if warmup != wantWarmup[p] {
-			t.Fatalf("%s: documented warmup=%d, want %d", label, warmup, wantWarmup[p])
+		if warmup <= 0 || warmup >= len(candles) {
+			t.Fatalf("%s: documented warmup=%d out of range for %d candles", label, warmup, len(candles))
 		}
+
 		results := Evaluate(candles, cfg)
 		if got := firstReadyIndex(results); got != warmup {
-			t.Fatalf("%s: first ready index=%d, want %d", label, got, warmup)
+			t.Fatalf("%s: first Ready index=%d, documented warm-up=%d", label, got, warmup)
 		}
 		if got, want := countReady(results), len(results)-warmup; got != want {
 			t.Fatalf("%s: ready bars=%d, want %d", label, got, want)
 		}
+		// Readiness must be contiguous from the warm-up index on.
+		for i := warmup; i < len(results); i++ {
+			if !results[i].Ready {
+				t.Fatalf("%s: results[%d] not Ready after first Ready at %d", label, i, warmup)
+			}
+		}
+		checkNoNaNReady(t, label, results)
 	}
 }
