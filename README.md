@@ -10,6 +10,8 @@ A technical indicator and multi-indicator resonance library written in [XGo](htt
 market/     Candle types and series extraction
 indicator/  EMA, MACD, KDJ, BOLL, ATR, RSI, OBV, SAR
 resonance/  Weighted multi-indicator resonance
+screener/   Daily pick screening (volume surge + 20-day breakout)
+cmd/        Command-line tools (cmd/screener)
 examples/   Runnable example
 ```
 
@@ -151,6 +153,121 @@ r, ok := resonance.Latest(candles, cfg)
 ```
 
 Passing `resonance.Config{}` is equivalent to the default configuration. For partial overrides, copy the default config rather than relying on zero-value semantics.
+
+## Daily screener (`cmd/screener`)
+
+`cmd/screener` answers one question per trading day: **which names were picked, and why**. It is a screening tool, not a backtest — it reports no returns, no win rates and no trading simulation.
+
+> **Scope: only branch B (放量突破) is implemented. Branch C (大涨后回踩企稳) is NOT implemented.**
+> 本期只实现 B 支路（放量突破）；C（大涨后回踩企稳）未实现。 No MACD/RSI/OBV confirmation logic is evaluated.
+
+The conditions are a **port of the reference implementation** (`gobt/main.go`); they are not re-derived from prose, so the pick list matches the event list that reference produced.
+
+### Usage
+
+```sh
+go run ./cmd/screener -data <dir> -date 2026-10-26
+go run ./cmd/screener -data <dir> -from 2026-09-01 -to 2026-10-26
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `-data` | — (required) | directory of per-code CSV files; the file name minus `.csv` is the code |
+| `-date` | — | a single day, `YYYY-MM-DD`; cannot be combined with `-from`/`-to` |
+| `-from` | — | range start, inclusive |
+| `-to` | — | range end, inclusive; `-from` alone means "to the end of the data" |
+| `-with-a` | `false` | additionally require the A trend filter (see below) |
+| `-out` | `picks.csv` | output CSV path |
+| `-stats` | `false` | print the load report: bar histogram, skipped and excluded codes |
+
+Bars outside `-from`/`-to` are still used for indicator warm-up; only the output is filtered.
+
+### Input data
+
+One CSV per code, header `date,open,high,low,close,volume`, dates `YYYY-MM-DD`, CRLF line endings. Every field is stripped of its carriage return before parsing.
+
+- Files with **fewer than 250 bars** are skipped and listed by name (`-stats`).
+- Codes whose prefix matches no rule are **excluded and reported by name and count**, never defaulted to a threshold.
+
+### Conditions
+
+Board and threshold, from the numeric part of the code (`sh600017` → `600017`):
+
+| Prefix | Plate token | Gain threshold |
+| --- | --- | --- |
+| `60*` (`600`/`601`/`603`/`605`), `000*`, `001*`, `002*`, `003*` | `main` | 9.5% |
+| `30*`, `688*` | `gem` | 19% |
+| `920*`, `8*`, `4*` (北交所) | — | excluded |
+
+`gem` covers both `30*` and `688*` with one label and one 19% threshold; there is no `star` value.
+
+Branch B trigger at bar `t` (guarded at `t >= 21`, all terms inclusive unless shown as strict):
+
+| Condition | Expression |
+| --- | --- |
+| Volume surge | `Volume[t] / mean(Volume[t-5..t-1]) >= 2.0` (the 5-bar mean excludes bar `t`) |
+| Gain | `Close[t]/Close[t-1]-1 >= threshold` (9.5% or 19% by board) |
+| Breakout | `Close[t] > max(Close[t-20..t-1])` — strict |
+| 一字 exclusion | `High == Low` or `(High-Low)/Close[t-1] < 0.005` (with the gain reached) |
+
+A 一字 bar that satisfies the other three gates is not a pick but **is recorded** with `is_yiziban=1` and shown under a separate 作废 (void) heading, so the day's pick list stays clean while the CSV keeps the audit trail.
+
+Optional A filter (`-with-a`, off by default — A is a negative contributor on this event set):
+
+```
+SMA5[t] > SMA20[t]
+SMA5[t] > SMA5[t-1] > SMA5[t-2] > SMA5[t-3]     // rising three bars
+SMA20[t] >= SMA20[t-1]
+```
+
+### `reasons` tokens
+
+`reasons` is a semicolon-separated, human-readable trace of why a row was picked. Every token below is produced by branch B.
+
+| Token | Meaning |
+| --- | --- |
+| `vol2.31x` | `Volume[t] / mean(Volume[t-5..t-1])`, two decimals |
+| `chg+9.98%` | `(Close[t]/Close[t-1]-1)*100`, signed, two decimals |
+| `newhigh20` | `Close[t] > max(Close[t-20..t-1])` |
+| `main` \| `gem` | plate token (9.5% / 19%) |
+| `a:sma` | only with `-with-a`: the A trend filter passed |
+
+Example: `vol3.02x; chg+9.90%; newhigh20; main`. Branch C tokens (`c:dd-12.3%`, `c:macd`, `c:rsi`, `c:obv`) are documented for the future branch but are **not emitted**, because branch C is not implemented.
+
+### Output
+
+A per-day table on the terminal, with void rows listed separately:
+
+```
+2026-10-26  picks=1
+  CODE           CLOSE     CHG%     VOL  PLATE  REASONS
+  sz002535       3.330   +9.90%   3.02x  main   vol3.02x; chg+9.90%; newhigh20; main
+```
+
+and `picks.csv` with the fixed header
+
+```
+date,code,close,pct_chg,vol_ratio,is_new_high,plate,limit_pct,is_yiziban,reasons
+2026-10-26,sz002535,3.330,9.90,3.02,1,main,9.5,0,vol3.02x; chg+9.90%; newhigh20; main
+```
+
+`pct_chg = (Close[t]/Close[t-1]-1)*100`; `limit_pct` is the threshold of the applied board (9.5 or 19), kept as an informational column.
+
+Real run over the sample snapshot (600 files, 2024-03-11 .. 2026-11-27, 585 screened):
+
+```
+--- summary ---
+range=2024-03-11..2026-11-27 trading_days=660 days_with_picks=524 picks=1510 void=20 csv_rows=1530
+```
+
+### Verification
+
+`go test ./screener` includes, beyond the unit boundaries (一字 both shapes, the 9.5/19 brackets, `Close == max20` vs `> max20`, `vol_ratio` exactly 2.0 vs 1.9999, 250-bar gate, CRLF parsing):
+
+- `TestReconcileAgainstOracle` — screens the full snapshot and compares the `(code, signal_date)` set with the reference event list; **0 missing, 0 extra** over its 1,447 rows.
+- `TestUsesLibrarySMA` / `TestSMAMatchesNaiveRecurrence` — proves SMA comes from `indicator.SMA` and measures the exact rounding difference against a from-scratch rolling mean.
+
+Both read data outside the repo and skip when it is absent.
 
 ## Development
 
