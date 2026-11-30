@@ -1,0 +1,775 @@
+package screen
+
+import (
+	"math"
+	"strings"
+
+	"github.com/eomecon/flytrap/indicator"
+	"github.com/eomecon/flytrap/market"
+)
+
+// Kind 是拐点分类，区分“主力低吸”与其它类型的拐头。
+type Kind int
+
+const (
+	KindUnknown Kind = iota
+	KindAbsorb        // 低吸筑底
+	KindRangeCost     // 箱体降成本
+	KindBreakout      // 放量突破
+	KindWeakRebound   // 无量反抽
+	KindDistribution  // 放量滞涨
+	KindLimitBoard    // 一字/连板
+	KindAbandoned     // 地量遗弃
+)
+
+// String 返回分类的稳定标识符，用于落库与前端展示。
+func (k Kind) String() string {
+	switch k {
+	case KindAbsorb:
+		return "absorb"
+	case KindRangeCost:
+		return "range_cost"
+	case KindBreakout:
+		return "breakout"
+	case KindWeakRebound:
+		return "weak_rebound"
+	case KindDistribution:
+		return "distribution"
+	case KindLimitBoard:
+		return "limit_board"
+	case KindAbandoned:
+		return "abandoned"
+	default:
+		return "unknown"
+	}
+}
+
+// Config 是拐点分类的全部参数。窗口刻意控制在 60 根以内，只判断当下行情。
+type Config struct {
+	Lookback     int // 位置、回撤、VR、新低统计窗口
+	VolumeWindow int // 均量窗口
+	MAFast       int
+	MAMid        int
+	MASlow       int
+	ATRPeriod    int
+	BOLLPeriod   int
+	BOLLMult     float64
+	MACDFast     int
+	MACDSlow     int
+	MACDSignal   int
+
+	SlopeKFast   int // MA5 斜率回看根数
+	SlopeKSlow   int // MA20 斜率回看根数
+	FreshFast    int // MA5 拐头新鲜度上限
+	FreshSlow    int // MA20 拐头新鲜度上限
+	DeadbandFast float64 // MA5 死区 = DeadbandFast * ATRPct，单位 %/日
+	DeadbandSlow float64 // MA20 死区 = DeadbandSlow * ATRPct，单位 %/日
+
+	LowPos   float64 // 低位上限
+	HighPos  float64 // 高位下限
+	DeepDD   float64 // 深回撤阈值（负值）
+	ShallowDD float64 // 浅回撤阈值（负值）
+
+	DeadVol    float64 // 地量上限
+	MildVolMin float64 // 温和量下限
+	MildVolMax float64 // 温和量上限
+	PulseVol   float64 // 脉冲量阈值
+	PulseJump  float64 // 单日量能冲击阈值
+
+	BuyVR   float64
+	AccumVR float64
+	SellVR  float64
+
+	SqueezeLow float64
+	ExpandLow  float64
+	ExpandHigh float64
+
+	LowerWickMin float64
+	UpperWickMin float64
+	MaxDisp      float64
+
+	MinEff  float64
+	WeakEff float64
+
+	OneWordLookback int
+}
+
+// DefaultConfig 返回一套起手参数，上线后按当日名单微调。
+func DefaultConfig() Config {
+	return Config{
+		Lookback:     60,
+		VolumeWindow: 30,
+		MAFast:       5,
+		MAMid:        10,
+		MASlow:       20,
+		ATRPeriod:    14,
+		BOLLPeriod:   20,
+		BOLLMult:     2,
+		MACDFast:     12,
+		MACDSlow:     26,
+		MACDSignal:   9,
+
+		SlopeKFast:   3,
+		SlopeKSlow:   5,
+		FreshFast:    2,
+		FreshSlow:    8,
+		DeadbandFast: 0.02,
+		DeadbandSlow: 0.01,
+
+		LowPos:    0.33,
+		HighPos:   0.67,
+		DeepDD:    -0.20,
+		ShallowDD: -0.10,
+
+		DeadVol:    0.70,
+		MildVolMin: 0.80,
+		MildVolMax: 1.80,
+		PulseVol:   2.50,
+		PulseJump:  2.50,
+
+		BuyVR:   1.10,
+		AccumVR: 1.00,
+		SellVR:  0.90,
+
+		SqueezeLow: 0.70,
+		ExpandLow:  1.30,
+		ExpandHigh: 1.50,
+
+		LowerWickMin: 0.30,
+		UpperWickMin: 0.35,
+		MaxDisp:      0.06,
+
+		MinEff:  0.30,
+		WeakEff: 0.20,
+
+		OneWordLookback: 60,
+	}
+}
+
+// Features 是一条日 K 上算出的全部中间量，便于落库与解释分类结果。
+type Features struct {
+	Pos        float64
+	Drawdown   float64
+	VolRatio   float64
+	VR         float64
+	MaxJump    float64
+	ATRPct     float64
+	Bandwidth  float64
+	AmpExpand  float64
+	LowerWick  float64
+	UpperWick  float64
+	Disp       float64
+	NewLow     bool
+	MA5Slope   float64
+	MA20Slope  float64
+	FreshFast  int
+	FreshSlow  int
+	TurnedUp   bool
+	ObvEff     float64
+	ObvDiv     bool
+	HistRecover float64
+	HistFlips  float64
+	HasOneWord bool
+	OneWordAgo int
+	Close      float64
+}
+
+// Result 是单只股票最新一根 K 线的拐点分类结果。
+type Result struct {
+	Ready    bool
+	Kind     Kind
+	Pass     bool // 仅低吸筑底、箱体降成本为 true
+	Features Features
+}
+
+// RankScore 把排序策略收敛成一个可比较的分数：passed > turned_up >
+// kind 标识符字典序 > MA20 斜率 > OBV 效率。分数越大越靠前，
+// 调用方按分数降序排列即可，同分时用代码升序兜底。
+func RankScore(r Result) float64 {
+	if !r.Ready {
+		return 0
+	}
+
+	score := 0.0
+	if r.Pass {
+		score += 1e12
+	}
+	if r.Features.TurnedUp {
+		score += 1e11
+	}
+	score += float64(7-kindOrder(r.Kind)) * 1e9
+	score += (clamp(r.Features.MA20Slope, -100, 100) + 100) * 1e6
+	score += clamp(r.Features.ObvEff, 0, 1) * 1e5
+	return score
+}
+
+// kindOrder 是 kind 标识符的字典序排名，用于复现旧 SQL 的 kind ASC。
+func kindOrder(k Kind) int {
+	switch k {
+	case KindAbsorb:
+		return 0
+	case KindAbandoned:
+		return 1
+	case KindBreakout:
+		return 2
+	case KindDistribution:
+		return 3
+	case KindLimitBoard:
+		return 4
+	case KindRangeCost:
+		return 5
+	case KindWeakRebound:
+		return 7
+	default: // unknown
+		return 6
+	}
+}
+
+// Evaluate 对最新一根 K 线做拐点分类。Ready=false 表示数据不足或仍在预热期。
+func Evaluate(candles []market.Candle, code, name string, cfg Config) (Result, bool) {
+	cfg = cfg.withDefaults()
+	n := len(candles)
+	if n < cfg.Lookback+1 {
+		return Result{}, false
+	}
+	i := n - 1
+
+	closes := market.Closes(candles)
+	maFast := indicator.SMA(closes, cfg.MAFast)
+	maMid := indicator.SMA(closes, cfg.MAMid)
+	maSlow := indicator.SMA(closes, cfg.MASlow)
+	atr := indicator.ATR(candles, cfg.ATRPeriod)
+	boll := indicator.BOLL(closes, cfg.BOLLPeriod, cfg.BOLLMult)
+	macd := indicator.MACD(closes, cfg.MACDFast, cfg.MACDSlow, cfg.MACDSignal)
+	obv := indicator.OBV(candles)
+
+	if math.IsNaN(maFast[i]) || math.IsNaN(maMid[i]) || math.IsNaN(maSlow[i]) ||
+		math.IsNaN(atr[i]) || math.IsNaN(boll.Middle[i]) || math.IsNaN(macd.HIST[i]) {
+		return Result{}, false
+	}
+
+	f := Features{Close: candles[i].Close}
+
+	// 位置与回撤
+	lo := windowMin(candles[i-cfg.Lookback+1:i+1], func(c market.Candle) float64 { return c.Low })
+	hi := windowMax(candles[i-cfg.Lookback+1:i+1], func(c market.Candle) float64 { return c.High })
+	if hi > lo {
+		f.Pos = clamp((candles[i].Close-lo)/(hi-lo), 0, 1)
+	}
+	mc := windowMax(candles[i-cfg.Lookback+1:i+1], func(c market.Candle) float64 { return c.Close })
+	if mc > 0 {
+		f.Drawdown = candles[i].Close/mc - 1
+	}
+
+	// 量能
+	avgVol := avgVolume(candles, i-cfg.VolumeWindow, i-1)
+	if avgVol > 0 {
+		f.VolRatio = candles[i].Volume / avgVol
+		f.MaxJump = maxVolume(candles, i-cfg.VolumeWindow, i) / avgVol
+	}
+	f.VR = volumeRatio(candles, i-cfg.Lookback+1, i)
+
+	// 振幅
+	atrPct := 0.0
+	if candles[i].Close > 0 {
+		atrPct = atr[i] / candles[i].Close * 100
+	}
+	f.ATRPct = atrPct
+	if boll.Middle[i] > 0 {
+		f.Bandwidth = (boll.Upper[i] - boll.Lower[i]) / boll.Middle[i]
+	}
+	if i >= 19 {
+		avgAtr := avgFloat(atr, i-19, i)
+		if avgAtr > 0 {
+			f.AmpExpand = atr[i] / avgAtr
+		}
+	}
+	if f.AmpExpand == 0 {
+		f.AmpExpand = 1
+	}
+
+	// 结构
+	f.LowerWick, f.UpperWick = wicks(candles[i])
+	m5, m10, m20 := maFast[i], maMid[i], maSlow[i]
+	mn := math.Min(m5, math.Min(m10, m20))
+	mx := math.Max(m5, math.Max(m10, m20))
+	if candles[i].Close > 0 {
+		f.Disp = (mx - mn) / candles[i].Close
+	}
+	prevLow := windowMin(candles[i-cfg.Lookback:i], func(c market.Candle) float64 { return c.Low })
+	f.NewLow = prevLow > 0 && candles[i].Low <= prevLow
+
+	// 拐头
+	dbFast := cfg.DeadbandFast * atrPct
+	dbSlow := cfg.DeadbandSlow * atrPct
+	f.MA5Slope = slopePct(maFast, closes, i, cfg.SlopeKFast)
+	f.MA20Slope = slopePct(maSlow, closes, i, cfg.SlopeKSlow)
+	f.FreshFast = turnFresh(maFast, closes, i, cfg.SlopeKFast, cfg.DeadbandFast)
+	f.FreshSlow = turnFresh(maSlow, closes, i, cfg.SlopeKSlow, cfg.DeadbandSlow)
+	f.TurnedUp = f.MA5Slope > dbFast && f.MA20Slope > dbSlow &&
+		f.FreshFast <= cfg.FreshFast && f.FreshSlow <= cfg.FreshSlow
+
+	// OBV
+	f.ObvEff = efficiency(obv, i, cfg.VolumeWindow)
+	prevObvMin := windowMinFloat(obv, i-cfg.Lookback, i-1)
+	f.ObvDiv = f.NewLow && !math.IsNaN(prevObvMin) && obv[i] > prevObvMin
+
+	// MACD 拐头质量
+	trough := windowMinFloat(macd.HIST, i-9, i)
+	if trough < 0 && macd.HIST[i] > 0 {
+		f.HistRecover = macd.HIST[i] / math.Abs(trough)
+	}
+	f.HistFlips = flipRate(macd.HIST, i, 20, 0.05*atr[i])
+
+	// 一字/连板
+	gain := boardGain(code, name)
+	for j := i; j >= 1 && j >= i-cfg.OneWordLookback; j-- {
+		if isOneWordLimitUp(candles[j], candles[j-1].Close, gain) {
+			f.HasOneWord = true
+			f.OneWordAgo = i - j
+			break
+		}
+	}
+
+	f = sanitize(f)
+	kind, pass := classify(f, cfg)
+	return Result{Ready: true, Kind: kind, Pass: pass, Features: f}, true
+}
+
+func classify(f Features, cfg Config) (Kind, bool) {
+	if f.HasOneWord {
+		return KindLimitBoard, false
+	}
+	if f.Pos >= cfg.HighPos && f.Drawdown > cfg.ShallowDD &&
+		f.VolRatio >= cfg.PulseVol && f.VR < cfg.SellVR && f.UpperWick >= cfg.UpperWickMin {
+		return KindDistribution, false
+	}
+	if (f.VolRatio >= cfg.PulseVol || f.MaxJump >= cfg.PulseJump) && f.AmpExpand >= cfg.ExpandHigh {
+		return KindBreakout, false
+	}
+	if f.VolRatio < cfg.DeadVol && f.NewLow && !f.ObvDiv && f.ObvEff < cfg.WeakEff {
+		return KindAbandoned, false
+	}
+	if f.MA20Slope <= 0 && f.VolRatio < cfg.MildVolMin {
+		return KindWeakRebound, false
+	}
+	if !f.TurnedUp {
+		return KindUnknown, false
+	}
+	if f.Pos <= cfg.LowPos && f.Drawdown <= cfg.DeepDD &&
+		f.VolRatio >= cfg.DeadVol && f.VolRatio <= cfg.MildVolMax &&
+		f.AmpExpand >= cfg.SqueezeLow && f.AmpExpand <= cfg.ExpandLow &&
+		(f.LowerWick >= cfg.LowerWickMin || f.ObvDiv) &&
+		!f.NewLow && f.ObvEff >= cfg.MinEff && f.VR >= cfg.BuyVR {
+		return KindAbsorb, true
+	}
+	if f.Pos > cfg.LowPos && f.Pos <= cfg.HighPos &&
+		f.Disp <= cfg.MaxDisp &&
+		f.VolRatio >= cfg.MildVolMin && f.VolRatio <= cfg.MildVolMax &&
+		f.AmpExpand <= cfg.ExpandLow && f.ObvEff >= cfg.MinEff && f.VR >= cfg.AccumVR {
+		return KindRangeCost, true
+	}
+	return KindUnknown, false
+}
+
+// boardGain 返回该股票涨停幅度阈值；一字判定留 0.5 个点容差，兼容四舍五入。
+func boardGain(code, name string) float64 {
+	c := strings.ToLower(strings.TrimSpace(code))
+	if len(c) > 2 && (c[:2] == "sh" || c[:2] == "sz" || c[:2] == "bj") {
+		c = c[2:]
+	}
+	if strings.Contains(strings.ToUpper(name), "ST") {
+		return 0.045
+	}
+	switch {
+	case strings.HasPrefix(c, "30"), strings.HasPrefix(c, "688"), strings.HasPrefix(c, "689"):
+		return 0.19
+	case strings.HasPrefix(c, "8"), strings.HasPrefix(c, "4"), strings.HasPrefix(c, "920"):
+		return 0.29
+	default:
+		return 0.095
+	}
+}
+
+// isOneWordLimitUp 判断一根 K 线是否为一字涨停：全天振幅不足 0.5% 且涨幅达到涨停阈值。
+func isOneWordLimitUp(c market.Candle, prevClose, gain float64) bool {
+	if prevClose <= 0 {
+		return false
+	}
+	ret := c.Close/prevClose - 1
+	oneWord := c.High == c.Low || (c.High-c.Low)/prevClose < 0.005
+	return oneWord && ret >= gain
+}
+
+func slopePct(ma, closes []float64, i, k int) float64 {
+	if i-k < 0 || closes[i] == 0 || math.IsNaN(ma[i]) || math.IsNaN(ma[i-k]) {
+		return 0
+	}
+	return (ma[i] - ma[i-k]) / (float64(k) * closes[i]) * 100
+}
+
+// direction 返回均线在 i 处（回看 k 根）的方向：1 向上、-1 向下、0 走平。
+func direction(ma, closes []float64, i, k int, deadband float64) int {
+	if i-k < 0 || math.IsNaN(ma[i]) || math.IsNaN(ma[i-k]) {
+		return 0
+	}
+	d := ma[i] - ma[i-k]
+	db := deadband / 100 * closes[i] * float64(k)
+	if d > db {
+		return 1
+	}
+	if d < -db {
+		return -1
+	}
+	return 0
+}
+
+// turnFresh 返回距离上一次方向翻转的根数，用于判断“刚刚”拐头。
+func turnFresh(ma, closes []float64, i, k int, deadband float64) int {
+	cur := direction(ma, closes, i, k, deadband)
+	if cur == 0 {
+		return 0
+	}
+	for j := i - 1; j >= k; j-- {
+		if direction(ma, closes, j, k, deadband) != cur {
+			return i - j
+		}
+	}
+	return 1 << 20
+}
+
+func efficiency(series []float64, i, n int) float64 {
+	start := i - n
+	if start < 0 {
+		return 0
+	}
+	net := math.Abs(series[i] - series[start])
+	path := 0.0
+	for j := start + 1; j <= i; j++ {
+		d := series[j] - series[j-1]
+		if math.IsNaN(d) {
+			continue
+		}
+		path += math.Abs(d)
+	}
+	if path == 0 {
+		return 0
+	}
+	return net / path
+}
+
+func flipRate(series []float64, i, n int, deadband float64) float64 {
+	start := i - n + 1
+	if start < 1 {
+		return 0
+	}
+	flips := 0
+	prev := 0
+	for j := start; j <= i; j++ {
+		d := series[j] - series[j-1]
+		if math.IsNaN(d) {
+			continue
+		}
+		s := 0
+		if d > deadband {
+			s = 1
+		} else if d < -deadband {
+			s = -1
+		}
+		if s != 0 && prev != 0 && s != prev {
+			flips++
+		}
+		if s != 0 {
+			prev = s
+		}
+	}
+	return float64(flips) / float64(n-2)
+}
+
+func volumeRatio(candles []market.Candle, from, to int) float64 {
+	if from < 1 {
+		from = 1
+	}
+	upSum, upN, downSum, downN := 0.0, 0, 0.0, 0
+	for j := from; j <= to; j++ {
+		prev := candles[j-1].Close
+		if prev <= 0 {
+			continue
+		}
+		switch {
+		case candles[j].Close > prev:
+			upSum += candles[j].Volume
+			upN++
+		case candles[j].Close < prev:
+			downSum += candles[j].Volume
+			downN++
+		}
+	}
+	if upN == 0 {
+		return 0
+	}
+	if downN == 0 {
+		return 999
+	}
+	upAvg := upSum / float64(upN)
+	downAvg := downSum / float64(downN)
+	if downAvg == 0 {
+		return 999
+	}
+	return upAvg / downAvg
+}
+
+func wicks(c market.Candle) (lower, upper float64) {
+	rng := c.High - c.Low
+	if rng <= 0 {
+		return 0, 0
+	}
+	return (math.Min(c.Open, c.Close) - c.Low) / rng, (c.High - math.Max(c.Open, c.Close)) / rng
+}
+
+func avgVolume(candles []market.Candle, from, to int) float64 {
+	if from < 0 {
+		from = 0
+	}
+	sum, cnt := 0.0, 0
+	for j := from; j <= to; j++ {
+		sum += candles[j].Volume
+		cnt++
+	}
+	if cnt == 0 {
+		return 0
+	}
+	return sum / float64(cnt)
+}
+
+func maxVolume(candles []market.Candle, from, to int) float64 {
+	if from < 0 {
+		from = 0
+	}
+	mx := 0.0
+	for j := from; j <= to; j++ {
+		mx = math.Max(mx, candles[j].Volume)
+	}
+	return mx
+}
+
+func avgFloat(values []float64, from, to int) float64 {
+	if from < 0 {
+		from = 0
+	}
+	sum, cnt := 0.0, 0
+	for j := from; j <= to; j++ {
+		if math.IsNaN(values[j]) {
+			continue
+		}
+		sum += values[j]
+		cnt++
+	}
+	if cnt == 0 {
+		return 0
+	}
+	return sum / float64(cnt)
+}
+
+func windowMin(candles []market.Candle, pick func(market.Candle) float64) float64 {
+	mn := math.Inf(1)
+	for _, c := range candles {
+		v := pick(c)
+		if v < mn {
+			mn = v
+		}
+	}
+	if math.IsInf(mn, 1) {
+		return 0
+	}
+	return mn
+}
+
+func windowMax(candles []market.Candle, pick func(market.Candle) float64) float64 {
+	mx := math.Inf(-1)
+	for _, c := range candles {
+		v := pick(c)
+		if v > mx {
+			mx = v
+		}
+	}
+	if math.IsInf(mx, -1) {
+		return 0
+	}
+	return mx
+}
+
+func windowMinFloat(values []float64, from, to int) float64 {
+	if from < 0 {
+		from = 0
+	}
+	mn := math.Inf(1)
+	for j := from; j <= to; j++ {
+		if math.IsNaN(values[j]) {
+			continue
+		}
+		if values[j] < mn {
+			mn = values[j]
+		}
+	}
+	if math.IsInf(mn, 1) {
+		return math.NaN()
+	}
+	return mn
+}
+
+func sanitize(f Features) Features {
+	f.Pos = finite(f.Pos)
+	f.Drawdown = finite(f.Drawdown)
+	f.VolRatio = finite(f.VolRatio)
+	f.VR = finite(f.VR)
+	f.MaxJump = finite(f.MaxJump)
+	f.ATRPct = finite(f.ATRPct)
+	f.Bandwidth = finite(f.Bandwidth)
+	f.AmpExpand = finite(f.AmpExpand)
+	f.LowerWick = finite(f.LowerWick)
+	f.UpperWick = finite(f.UpperWick)
+	f.Disp = finite(f.Disp)
+	f.MA5Slope = finite(f.MA5Slope)
+	f.MA20Slope = finite(f.MA20Slope)
+	f.ObvEff = finite(f.ObvEff)
+	f.HistRecover = finite(f.HistRecover)
+	f.HistFlips = finite(f.HistFlips)
+	return f
+}
+
+func finite(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
+
+func clamp(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func (c Config) withDefaults() Config {
+	d := DefaultConfig()
+	if c.Lookback <= 0 {
+		c.Lookback = d.Lookback
+	}
+	if c.VolumeWindow <= 0 {
+		c.VolumeWindow = d.VolumeWindow
+	}
+	if c.MAFast <= 0 {
+		c.MAFast = d.MAFast
+	}
+	if c.MAMid <= 0 {
+		c.MAMid = d.MAMid
+	}
+	if c.MASlow <= 0 {
+		c.MASlow = d.MASlow
+	}
+	if c.ATRPeriod <= 0 {
+		c.ATRPeriod = d.ATRPeriod
+	}
+	if c.BOLLPeriod <= 0 {
+		c.BOLLPeriod = d.BOLLPeriod
+	}
+	if c.BOLLMult <= 0 {
+		c.BOLLMult = d.BOLLMult
+	}
+	if c.MACDFast <= 0 {
+		c.MACDFast = d.MACDFast
+	}
+	if c.MACDSlow <= 0 {
+		c.MACDSlow = d.MACDSlow
+	}
+	if c.MACDSignal <= 0 {
+		c.MACDSignal = d.MACDSignal
+	}
+	if c.SlopeKFast <= 0 {
+		c.SlopeKFast = d.SlopeKFast
+	}
+	if c.SlopeKSlow <= 0 {
+		c.SlopeKSlow = d.SlopeKSlow
+	}
+	if c.FreshFast <= 0 {
+		c.FreshFast = d.FreshFast
+	}
+	if c.FreshSlow <= 0 {
+		c.FreshSlow = d.FreshSlow
+	}
+	if c.DeadbandFast <= 0 {
+		c.DeadbandFast = d.DeadbandFast
+	}
+	if c.DeadbandSlow <= 0 {
+		c.DeadbandSlow = d.DeadbandSlow
+	}
+	if c.LowPos <= 0 {
+		c.LowPos = d.LowPos
+	}
+	if c.HighPos <= 0 {
+		c.HighPos = d.HighPos
+	}
+	if c.DeepDD == 0 {
+		c.DeepDD = d.DeepDD
+	}
+	if c.ShallowDD == 0 {
+		c.ShallowDD = d.ShallowDD
+	}
+	if c.DeadVol <= 0 {
+		c.DeadVol = d.DeadVol
+	}
+	if c.MildVolMin <= 0 {
+		c.MildVolMin = d.MildVolMin
+	}
+	if c.MildVolMax <= 0 {
+		c.MildVolMax = d.MildVolMax
+	}
+	if c.PulseVol <= 0 {
+		c.PulseVol = d.PulseVol
+	}
+	if c.PulseJump <= 0 {
+		c.PulseJump = d.PulseJump
+	}
+	if c.BuyVR <= 0 {
+		c.BuyVR = d.BuyVR
+	}
+	if c.AccumVR <= 0 {
+		c.AccumVR = d.AccumVR
+	}
+	if c.SellVR <= 0 {
+		c.SellVR = d.SellVR
+	}
+	if c.SqueezeLow <= 0 {
+		c.SqueezeLow = d.SqueezeLow
+	}
+	if c.ExpandLow <= 0 {
+		c.ExpandLow = d.ExpandLow
+	}
+	if c.ExpandHigh <= 0 {
+		c.ExpandHigh = d.ExpandHigh
+	}
+	if c.LowerWickMin <= 0 {
+		c.LowerWickMin = d.LowerWickMin
+	}
+	if c.UpperWickMin <= 0 {
+		c.UpperWickMin = d.UpperWickMin
+	}
+	if c.MaxDisp <= 0 {
+		c.MaxDisp = d.MaxDisp
+	}
+	if c.MinEff <= 0 {
+		c.MinEff = d.MinEff
+	}
+	if c.WeakEff <= 0 {
+		c.WeakEff = d.WeakEff
+	}
+	if c.OneWordLookback <= 0 {
+		c.OneWordLookback = d.OneWordLookback
+	}
+	return c
+}
