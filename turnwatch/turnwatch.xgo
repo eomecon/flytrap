@@ -1,0 +1,636 @@
+package turnwatch
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+
+	"github.com/eomecon/flytrap/indicator"
+	"github.com/eomecon/flytrap/market"
+)
+
+// Config 是“拐头观察”的筛选口径：最近 5 根 K 线内完成
+// 探底 → 放量拐头 → 收阳 → 上涨，且尚未涨停的个股。
+type Config struct {
+	Warmup   int // 指标预热根数
+	Lookback int // 涨停回看窗口
+
+	MinDD      float64 // 探底所需的最小 20 日回撤（负数）
+	VolExp     float64 // 拐头日相对止跌日的放量倍数
+	MinTurnGain float64 // 拐头日的最小涨幅
+	MinVolHold float64 // 拐头后最后一日相对拐头日的量能下限
+	UpperPos   float64 // 拐头收盘在 5 日区间的位置下限
+	MaxExt     float64 // 收盘距窗口低点的最大涨幅
+	MaxRet20   float64 // 20 日涨幅上限，避免已经涨过一段
+	MaxGain    float64 // 当日涨幅上限，必须低于涨停
+	MaxDrop    float64 // 拐头后允许的单日最大跌幅
+	MaxTurnAge int     // 拐头距今最多几个交易日
+
+	AmpMin   float64 // 20 日均振幅下限
+	AmpMax   float64 // 20 日均振幅上限
+	MaxFlips int     // 10 日方向翻转次数上限
+
+	KMax      float64 // KDJ 的 K 上限
+	MA20Floor float64 // MA20 斜率下限
+
+	MinQuality int // 进入入选名单的质量条件数
+
+	IncludeST bool
+	IncludeBJ bool
+}
+
+// DefaultConfig 返回起手参数，来自 2026-11 的首板前样本。
+func DefaultConfig() Config {
+	return Config{
+		Warmup:   40,
+		Lookback: 10,
+
+		MinDD:       -0.08,
+		VolExp:      1.30,
+		MinTurnGain: 0.025,
+		MinVolHold:  0.70,
+		UpperPos:    0.65,
+		MaxExt:      0.10,
+		MaxRet20:    0.02,
+		MaxGain:     0.06,
+		MaxDrop:     -0.03,
+		MaxTurnAge:  1,
+
+		AmpMin:   3,
+		AmpMax:   9,
+		MaxFlips: 6,
+
+		KMax:      65,
+		MA20Floor: -8,
+
+		MinQuality: 7,
+	}
+}
+
+const (
+	shapeTotal   = 12
+	qualityTotal = 9
+)
+
+// ShapeTotal 与 QualityTotal 是形态和质量条件总数，供展示层显示 x/y。
+const (
+	ShapeTotal   = shapeTotal
+	QualityTotal = qualityTotal
+)
+
+// Features 是拐头观察用到的全部中间量。
+type Features struct {
+	Close  float64
+	Gain   float64 // 当日涨幅
+	Ret20  float64 // 前 20 日涨幅
+	Amp20  float64 // 20 日均振幅（%）
+	Flips  int     // 10 日方向翻转次数
+	LowIdx int     // 5 日窗口内最低点位置
+	DD     float64 // 窗口低点相对前 20 日高点的回撤
+	TurnIdx  int     // 拐头日在 5 日窗口内的位置
+	TurnGain float64 // 拐头日涨幅
+	Volx   float64 // 拐头日相对止跌段的放量倍数
+	VolHold float64 // 最后一日相对拐头日的量能
+	Pos    float64 // 收盘在 5 日区间的位置
+	Ext    float64 // 收盘距窗口低点的涨幅
+
+	K     float64
+	KPrev float64
+	D     float64
+	J     float64
+
+	MACDHist     float64
+	MACDHistPrev float64
+	DIF          float64
+	DIFPrev      float64
+
+	OBVUp bool // OBV 较 3 日前回升
+
+	MA5          float64
+	MA5Slope     float64
+	MA5SlopePrev float64
+	MA20Slope    float64
+
+	TurnDate      string
+	DaysSinceTurn int
+
+	ShapeOK     bool // 形态全部成立
+	Shape       int  // 形态通过项数
+	Quality     int  // 质量通过项数
+	LimitUp     bool // 近 Lookback 日内出现过涨停
+	ShapeFail   []string
+	QualityFail []string
+}
+
+// Result 是单只股票在最新一根 K 线上的拐头观察结论。
+type Result struct {
+	Ready    bool
+	Code     string
+	Name     string
+	Industry string
+	Date     string
+	Pass     bool
+	Score    float64
+	Features Features
+	Reasons  []string
+}
+
+// Input 是观察名单的一行输入。
+type Input struct {
+	Code     string
+	Name     string
+	Industry string
+	Candles  []market.Candle
+}
+
+// Evaluate 判断最新一根 K 线是否处于“刚拐头、未涨停”的阶段。
+func Evaluate(candles []market.Candle, code, name string, cfg Config) (Result, bool) {
+	cfg = cfg.withDefaults()
+	n := len(candles)
+	if n < cfg.Warmup {
+		return Result{}, false
+	}
+	i := n - 1
+
+	closes := market.Closes(candles)
+	ma5 := indicator.SMA(closes, 5)
+	ma20 := indicator.SMA(closes, 20)
+	macd := indicator.MACD(closes, 12, 26, 9)
+	kdj := indicator.KDJ(candles, 9, 3, 3)
+	obv := indicator.OBV(candles)
+
+	if math.IsNaN(ma5[i]) || math.IsNaN(ma20[i]) ||
+		math.IsNaN(macd.HIST[i]) || math.IsNaN(macd.DIF[i]) ||
+		math.IsNaN(kdj.K[i]) || math.IsNaN(kdj.D[i]) {
+		return Result{}, false
+	}
+	if i-21 < 0 || i-10 < 0 {
+		return Result{}, false
+	}
+
+	prevClose := candles[i-1].Close
+	if prevClose <= 0 {
+		return Result{}, false
+	}
+
+	f := Features{
+		Close:        candles[i].Close,
+		Gain:         candles[i].Close/prevClose - 1,
+		MA5:          ma5[i],
+		MACDHist:     macd.HIST[i],
+		MACDHistPrev: macd.HIST[i-1],
+		DIF:          macd.DIF[i],
+		DIFPrev:      macd.DIF[i-1],
+		K:            kdj.K[i],
+		KPrev:        kdj.K[i-1],
+		D:            kdj.D[i],
+		J:            kdj.J[i],
+		MA5Slope:     slope(ma5, closes, i, 3),
+		MA5SlopePrev: slope(ma5, closes, i-1, 3),
+		MA20Slope:    slope(ma20, closes, i, 5),
+		OBVUp:        i-3 >= 0 && obv[i] > obv[i-3],
+		LimitUp:      hadLimitUp(candles, i, cfg.Lookback, boardGain(code, name)),
+	}
+	f.Ret20 = candles[i-1].Close/candles[i-21].Close - 1
+	f.Amp20 = avgAmp(candles, i-20, i)
+	f.Flips = flips(candles, i-10, i)
+
+	f.Shape, f.ShapeFail = shapeChecks(candles, n, &f, cfg)
+	f.ShapeOK = f.Shape == shapeTotal
+	f.Quality, f.QualityFail = qualityChecks(f, cfg)
+	f = sanitize(f)
+
+	r := Result{
+		Ready:    true,
+		Code:     code,
+		Name:     name,
+		Date:     candles[i].Time.Format("2006-01-02"),
+		Features: f,
+	}
+	r.Pass = f.ShapeOK && f.Quality >= cfg.MinQuality && !f.LimitUp &&
+		coreQualityOK(f, cfg) && eligible(code, name, cfg)
+	r.Score = score(f, cfg)
+	r.Reasons = reasons(f, cfg)
+	return r, true
+}
+
+// shapeChecks 在最近 5 根 K 线上检查探底、放量拐头、收阳、上涨等形态，
+// 指标写回 f，返回通过项数与未通过原因。
+func shapeChecks(candles []market.Candle, n int, f *Features, cfg Config) (int, []string) {
+	w := candles[n-5:]
+	lowIdx, low := 0, w[0].Low
+	high := w[0].High
+	for j, c := range w {
+		if c.Low < low {
+			low, lowIdx = c.Low, j
+		}
+		if c.High > high {
+			high = c.High
+		}
+	}
+	high20 := 0.0
+	for j := n - 20; j < n; j++ {
+		if candles[j].High > high20 {
+			high20 = candles[j].High
+		}
+	}
+	dd := 0.0
+	if high20 > 0 {
+		dd = low/high20 - 1
+	}
+
+	// 拐头日：止跌点之后第一根收阳且高于前收的 K 线。
+	turnIdx := -1
+	for j := lowIdx + 1; j < 5; j++ {
+		if w[j].Close > w[j-1].Close && w[j].Close > w[j].Open {
+			turnIdx = j
+			break
+		}
+	}
+	turnGain, volx, volHold := 0.0, 0.0, 0.0
+	if turnIdx >= 0 {
+		if w[turnIdx-1].Close > 0 {
+			turnGain = w[turnIdx].Close/w[turnIdx-1].Close - 1
+		}
+		minVol := math.MaxFloat64
+		for j := 0; j < turnIdx; j++ {
+			if w[j].Volume < minVol {
+				minVol = w[j].Volume
+			}
+		}
+		if minVol > 0 && minVol < math.MaxFloat64 {
+			volx = w[turnIdx].Volume / minVol
+		}
+		if w[turnIdx].Volume > 0 {
+			volHold = w[4].Volume / w[turnIdx].Volume
+		}
+	}
+
+	last := w[4]
+	span := high - low
+	pos := 0.0
+	if span > 0 {
+		pos = (last.Close - low) / span
+	}
+	ext := 0.0
+	if low > 0 {
+		ext = last.Close/low - 1
+	}
+	days := 4 - lowIdx
+	if turnIdx >= 0 {
+		days = 4 - turnIdx
+	}
+
+	f.LowIdx = lowIdx
+	f.TurnIdx = turnIdx
+	f.TurnGain = turnGain
+	f.VolHold = volHold
+	f.DD = dd
+	f.Volx = volx
+	f.Pos = pos
+	f.Ext = ext
+	f.DaysSinceTurn = days
+	if turnIdx >= 0 {
+		f.TurnDate = w[turnIdx].Time.Format("2006-01-02")
+	} else {
+		f.TurnDate = w[lowIdx].Time.Format("2006-01-02")
+	}
+
+	up := last.Close > last.Open && last.Close > w[3].Close
+	newHigh := true
+	for j := 0; j < 4; j++ {
+		if w[j].Close > last.Close {
+			newHigh = false
+			break
+		}
+	}
+	calm := true
+	for j := lowIdx + 1; j <= 4; j++ {
+		if w[j-1].Close > 0 && w[j].Close/w[j-1].Close-1 < cfg.MaxDrop {
+			calm = false
+			break
+		}
+	}
+
+	checks := []struct {
+		ok   bool
+		name string
+	}{
+		{dd <= cfg.MinDD, "未见探底"},
+		{lowIdx >= 1 && lowIdx <= 3 && turnIdx >= 3, "窗口内无有效拐头"},
+		{volx >= cfg.VolExp, "拐头未放量"},
+		{turnGain >= cfg.MinTurnGain, "拐头力度不足"},
+		{up && f.Gain <= cfg.MaxGain, "未收阳或当日涨幅过大"},
+		{newHigh, "未创窗口新高"},
+		{calm, "拐头后反复"},
+		{volHold >= cfg.MinVolHold, "拐头后缩量"},
+		{pos >= cfg.UpperPos, "收盘位置偏低"},
+		{ext <= cfg.MaxExt, "距底过高"},
+		{f.Ret20 <= cfg.MaxRet20, "20日已提前上涨"},
+		{days <= cfg.MaxTurnAge, "拐头已过时"},
+	}
+	pass, fail := 0, make([]string, 0, 4)
+	for _, c := range checks {
+		if c.ok {
+			pass++
+		} else {
+			fail = append(fail, c.name)
+		}
+	}
+	return pass, fail
+}
+
+func qualityChecks(f Features, cfg Config) (int, []string) {
+	checks := []struct {
+		ok   bool
+		name string
+	}{
+		{f.Amp20 >= cfg.AmpMin && f.Amp20 <= cfg.AmpMax, "振幅异常"},
+		{f.MA5Slope > f.MA5SlopePrev, "MA5 斜率未改善"},
+		{f.MA20Slope >= cfg.MA20Floor, "MA20 斜率过陡"},
+		{f.MACDHist > f.MACDHistPrev, "MACD 未改善"},
+		{f.K < cfg.KMax && f.K > f.KPrev, "KDJ 过热或走弱"},
+		{f.OBVUp, "OBV 未回升"},
+		{f.Flips <= cfg.MaxFlips, "反复震荡"},
+		{f.Close > f.MA5, "未站上 MA5"},
+		{f.DIF > f.DIFPrev, "DIF 未回升"},
+	}
+	pass, fail := 0, make([]string, 0, 4)
+	for _, c := range checks {
+		if c.ok {
+			pass++
+		} else {
+			fail = append(fail, c.name)
+		}
+	}
+	return pass, fail
+}
+
+// coreQualityOK 要求“振幅正常、斜率正常、不反复”三项必须成立。
+func coreQualityOK(f Features, cfg Config) bool {
+	if f.Amp20 < cfg.AmpMin || f.Amp20 > cfg.AmpMax {
+		return false
+	}
+	if f.MA5Slope <= f.MA5SlopePrev || f.MA20Slope < cfg.MA20Floor {
+		return false
+	}
+	return f.Flips <= cfg.MaxFlips
+}
+
+func score(f Features, cfg Config) float64 {
+	s := float64(f.Quality)*10 + float64(f.Shape)*4
+	s += f.Volx * 6
+	if cfg.MaxExt > 0 {
+		s += clamp((cfg.MaxExt-f.Ext)/cfg.MaxExt, 0, 1) * 20
+	}
+	switch f.DaysSinceTurn {
+	case 0:
+		s += 10
+	case 1:
+		s += 6
+	default:
+		s += 3
+	}
+	if f.Amp20 >= 3.5 {
+		s += 4
+	}
+	if f.DD < -0.20 {
+		s -= (-f.DD - 0.20) * 50
+	}
+	return s
+}
+
+func reasons(f Features, cfg Config) []string {
+	out := make([]string, 0, 4)
+	out = append(out, fmt.Sprintf("拐头日 %s · 距今 %d 日 · 放量 %.1fx · 距底 %+.0f%%",
+		f.TurnDate, f.DaysSinceTurn, f.Volx, f.Ext*100))
+	out = append(out, fmt.Sprintf("形态 %d/%d · 质量 %d/%d · 振幅 %.1f%% · MA20 斜率 %+.1f",
+		f.Shape, shapeTotal, f.Quality, qualityTotal, f.Amp20, f.MA20Slope))
+	out = append(out, fmt.Sprintf("当日 %+.2f%% · 20日 %+.1f%% · K %.0f",
+		f.Gain*100, f.Ret20*100, f.K))
+	out = append(out, "近10日无涨停 · 仅指标展示")
+	return out
+}
+
+func hadLimitUp(candles []market.Candle, i, lookback int, gain float64) bool {
+	if lookback <= 0 {
+		lookback = 10
+	}
+	for j := i; j >= 1 && j >= i-lookback; j-- {
+		prev := candles[j-1].Close
+		if prev <= 0 {
+			continue
+		}
+		ret := candles[j].Close/prev - 1
+		if ret >= gain-0.003 && candles[j].Close >= candles[j].High*0.9995 {
+			return true
+		}
+	}
+	return false
+}
+
+func eligible(code, name string, cfg Config) bool {
+	c := bareCode(code)
+	if !cfg.IncludeST && strings.Contains(strings.ToUpper(name), "ST") {
+		return false
+	}
+	if !cfg.IncludeBJ && (strings.HasPrefix(c, "8") || strings.HasPrefix(c, "4") || strings.HasPrefix(c, "920")) {
+		return false
+	}
+	return true
+}
+
+func bareCode(code string) string {
+	c := strings.ToLower(strings.TrimSpace(code))
+	if len(c) > 2 && (c[:2] == "sh" || c[:2] == "sz" || c[:2] == "bj") {
+		c = c[2:]
+	}
+	return c
+}
+
+func boardGain(code, name string) float64 {
+	c := bareCode(code)
+	if strings.Contains(strings.ToUpper(name), "ST") {
+		return 0.045
+	}
+	switch {
+	case strings.HasPrefix(c, "30"), strings.HasPrefix(c, "688"), strings.HasPrefix(c, "689"):
+		return 0.19
+	case strings.HasPrefix(c, "8"), strings.HasPrefix(c, "4"), strings.HasPrefix(c, "920"):
+		return 0.29
+	default:
+		return 0.095
+	}
+}
+
+func avgAmp(candles []market.Candle, from, to int) float64 {
+	if from < 0 {
+		from = 0
+	}
+	sum, n := 0.0, 0
+	for j := from; j <= to; j++ {
+		if candles[j].Close <= 0 {
+			continue
+		}
+		sum += (candles[j].High - candles[j].Low) / candles[j].Close * 100
+		n++
+	}
+	if n == 0 {
+		return 0
+	}
+	return sum / float64(n)
+}
+
+func flips(candles []market.Candle, from, to int) int {
+	if from < 1 {
+		from = 1
+	}
+	count, prev := 0, 0
+	for j := from; j <= to; j++ {
+		d := candles[j].Close - candles[j-1].Close
+		s := 0
+		if d > 0 {
+			s = 1
+		} else if d < 0 {
+			s = -1
+		}
+		if s != 0 && prev != 0 && s != prev {
+			count++
+		}
+		if s != 0 {
+			prev = s
+		}
+	}
+	return count
+}
+
+func slope(ma, closes []float64, i, k int) float64 {
+	if i-k < 0 || closes[i] == 0 || math.IsNaN(ma[i]) || math.IsNaN(ma[i-k]) {
+		return 0
+	}
+	return (ma[i] - ma[i-k]) / (float64(k) * closes[i]) * 100
+}
+
+func sanitize(f Features) Features {
+	f.Gain = finite(f.Gain)
+	f.Ret20 = finite(f.Ret20)
+	f.Amp20 = finite(f.Amp20)
+	f.DD = finite(f.DD)
+	f.TurnGain = finite(f.TurnGain)
+	f.Volx = finite(f.Volx)
+	f.VolHold = finite(f.VolHold)
+	f.Pos = finite(f.Pos)
+	f.Ext = finite(f.Ext)
+	f.K = finite(f.K)
+	f.KPrev = finite(f.KPrev)
+	f.D = finite(f.D)
+	f.J = finite(f.J)
+	f.MACDHist = finite(f.MACDHist)
+	f.MACDHistPrev = finite(f.MACDHistPrev)
+	f.DIF = finite(f.DIF)
+	f.DIFPrev = finite(f.DIFPrev)
+	f.MA5 = finite(f.MA5)
+	f.MA5Slope = finite(f.MA5Slope)
+	f.MA5SlopePrev = finite(f.MA5SlopePrev)
+	f.MA20Slope = finite(f.MA20Slope)
+	return f
+}
+
+func finite(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
+
+func clamp(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func (c Config) withDefaults() Config {
+	d := DefaultConfig()
+	if c.Warmup <= 0 {
+		c.Warmup = d.Warmup
+	}
+	if c.Lookback <= 0 {
+		c.Lookback = d.Lookback
+	}
+	if c.MinDD == 0 {
+		c.MinDD = d.MinDD
+	}
+	if c.VolExp <= 0 {
+		c.VolExp = d.VolExp
+	}
+	if c.MinTurnGain <= 0 {
+		c.MinTurnGain = d.MinTurnGain
+	}
+	if c.MinVolHold <= 0 {
+		c.MinVolHold = d.MinVolHold
+	}
+	if c.MaxTurnAge <= 0 {
+		c.MaxTurnAge = d.MaxTurnAge
+	}
+	if c.UpperPos <= 0 {
+		c.UpperPos = d.UpperPos
+	}
+	if c.MaxExt <= 0 {
+		c.MaxExt = d.MaxExt
+	}
+	if c.MaxRet20 == 0 {
+		c.MaxRet20 = d.MaxRet20
+	}
+	if c.MaxGain <= 0 {
+		c.MaxGain = d.MaxGain
+	}
+	if c.MaxDrop == 0 {
+		c.MaxDrop = d.MaxDrop
+	}
+	if c.AmpMin <= 0 {
+		c.AmpMin = d.AmpMin
+	}
+	if c.AmpMax <= 0 {
+		c.AmpMax = d.AmpMax
+	}
+	if c.MaxFlips <= 0 {
+		c.MaxFlips = d.MaxFlips
+	}
+	if c.KMax <= 0 {
+		c.KMax = d.KMax
+	}
+	if c.MA20Floor == 0 {
+		c.MA20Floor = d.MA20Floor
+	}
+	if c.MinQuality <= 0 {
+		c.MinQuality = d.MinQuality
+	}
+	return c
+}
+
+// Screen 返回最新一根 K 线形态成立的拐头观察名单，按分数从高到低排序。
+// 形态成立但质量未满分的记录也会返回，Pass 区分是否入选。
+func Screen(inputs []Input, cfg Config) []Result {
+	cfg = cfg.withDefaults()
+	out := make([]Result, 0, len(inputs))
+	for _, in := range inputs {
+		r, ok := Evaluate(in.Candles, in.Code, in.Name, cfg)
+		if !ok || r.Features.LimitUp || !r.Features.ShapeOK || !eligible(in.Code, in.Name, cfg) {
+			continue
+		}
+		r.Industry = in.Industry
+		out = append(out, r)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Score == out[j].Score {
+			return out[i].Code < out[j].Code
+		}
+		return out[i].Score > out[j].Score
+	})
+	return out
+}
